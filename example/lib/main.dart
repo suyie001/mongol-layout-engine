@@ -1,5 +1,5 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:mgl_ui/mgl_ui.dart';
+import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 
 void main() {
   runApp(const MglUiExampleApp());
@@ -46,7 +46,7 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
     final loaded = MglNativeLoader.isLoaded;
     return MaterialApp(
       home: Scaffold(
-        appBar: AppBar(title: const Text('mgl_ui Milestone 0 Diagnostic')),
+        appBar: AppBar(title: const Text('mongol_layout_engine M0 Diagnostic')),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),

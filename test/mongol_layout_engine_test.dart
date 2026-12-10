@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mgl_ui/mgl_ui.dart';
+import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 
 void main() {
   // Ordered first so the process-wide lazy loader starts unloaded.

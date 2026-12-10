@@ -176,7 +176,7 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.19.0"
-  mgl_ui:
+  mongol_layout_engine:
     dependency: "direct main"
     description:
       path: ".."

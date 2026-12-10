@@ -1,5 +1,5 @@
-name: mgl_ui
-description: "A new Flutter FFI plugin project."
+name: mongol_layout_engine
+description: "Traditional Mongolian (TB-LR) layout engine powered by Rust and Flutter."
 version: 0.0.1
 homepage:
 

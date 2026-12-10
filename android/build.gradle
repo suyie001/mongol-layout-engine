@@ -1,7 +1,7 @@
-// Android plugin configuration for mgl_ui.
+// Android plugin configuration for mongol_layout_engine.
 // Compiled Rust mgl_ffi shared libraries (libmgl_ffi.so) belong under src/main/jniLibs/<abi>/.
 
-group = "dev.mglui.mgl_ui"
+group = "dev.mongol_layout_engine"
 version = "1.0"
 
 buildscript {
@@ -25,7 +25,7 @@ rootProject.allprojects {
 apply plugin: "com.android.library"
 
 android {
-    namespace = "dev.mglui.mgl_ui"
+    namespace = "dev.mongol_layout_engine"
     compileSdk = 36
     ndkVersion = android.ndkVersion
 

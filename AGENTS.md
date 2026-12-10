@@ -1,4 +1,4 @@
-# Antigravity Agent Handoff Guide (`mgl-ui`)
+# Antigravity Agent Handoff Guide (`mongol-layout-engine` / `mongol_layout_engine`)
 
 本仓库旨在构建一套 **Rust 核心排版引擎（`harfrust` + `skrifa` + 精简 C-ABI `dart:ffi`）+ Flutter 渲染与交互外壳** 的传统蒙古文（TB-LR / `vertical-lr`）跨端排版与编辑库，并内置**双引擎 `WritingMode` 自动分流**、**极限包体控制**、**多蒙文字体动态注册（Flutter Assets / Bytes / File）**与**中蒙英 Emoji 缺字动态回退**能力。
 

@@ -1,17 +1,17 @@
 #
 # To learn more about a Podspec see http://guides.cocoapods.org/syntax/podspec.html.
-# Run `pod lib lint mgl_ui.podspec` to validate before publishing.
+# Run `pod lib lint mongol_layout_engine.podspec` to validate before publishing.
 #
 Pod::Spec.new do |s|
-  s.name             = 'mgl_ui'
+  s.name             = 'mongol_layout_engine'
   s.version          = '0.0.1'
   s.summary          = 'Traditional Mongolian (TB-LR) layout engine powered by Rust and Flutter.'
   s.description      = <<-DESC
 Traditional Mongolian (TB-LR) layout and text editing plugin backed by Rust harfrust + skrifa.
                        DESC
-  s.homepage         = 'https://github.com/mgl-ui/mgl-ui'
+  s.homepage         = 'https://github.com/mongol-layout-engine/mongol-layout-engine'
   s.license          = { :file => '../LICENSE' }
-  s.author           = { 'mgl-ui' => 'dev@mglui.dev' }
+  s.author           = { 'mongol-layout-engine' => 'dev@mongol-layout-engine.dev' }
 
   s.source           = { :path => '.' }
   s.source_files     = 'Classes/**/*'

@@ -56,7 +56,7 @@ final class MglNativeLoader {
       );
     }
     throw UnsupportedError(
-      'mgl_ui does not support ${Platform.operatingSystem} yet.',
+      'mongol_layout_engine does not support ${Platform.operatingSystem} yet.',
     );
   }
 }

@@ -3,7 +3,7 @@
 ## 建议 Monorepo 目录结构
 
 ```text
-mgl-ui/
+mongol-layout-engine/
 ├── pubspec.yaml                            # Flutter FFI Plugin 配置（本体零强制字体包体）
 ├── AGENTS.md
 ├── docs/
@@ -23,7 +23,7 @@ mgl-ui/
 │   │       └── layout.rs                   # Hit-test、CaretRect、SelectionBoxes 精确计算
 │   └── mgl_ffi/                            # 极简 extern "C" ABI 导出层 + cbindgen 生成头文件
 ├── lib/
-│   ├── mgl_ui.dart                         # 对外统一导出（WritingMode / MglFontRegistry / MglText / MglTextField）
+│   ├── mongol_layout_engine.dart           # 对外统一导出（WritingMode / MglFontRegistry / MglText / MglTextField）
 │   └── src/
 │       ├── ffi/                            # ffigen 生成绑定 + 懒加载 NativeLoader + 内存安全包装
 │       ├── fonts/                          # MglFontRegistry (registerAsset / registerBytes / registerFile)

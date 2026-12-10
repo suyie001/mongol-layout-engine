@@ -1,4 +1,4 @@
-# 架构设计方案（`mgl-ui` — Rust 核心双引擎版）
+# 架构设计方案（`mongol-layout-engine` — Rust 核心双引擎版）
 
 ## 1. 平台优先级与包体预算
 
