@@ -1,0 +1,9 @@
+[package]
+name = "mgl_core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+harfrust = { version = "0.16.2", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }

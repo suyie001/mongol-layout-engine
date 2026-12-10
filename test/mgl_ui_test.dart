@@ -1,0 +1,63 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mgl_ui/mgl_ui.dart';
+
+void main() {
+  // Ordered first so the process-wide lazy loader starts unloaded.
+  test('lazy FFI loader stays unloaded for horizontalTb and non-Mongolian auto', () {
+    expect(MglNativeLoader.isLoaded, isFalse);
+
+    expect(
+      resolveWritingMode('Hello 中文', WritingMode.auto),
+      WritingMode.horizontalTb,
+    );
+    expect(
+      resolveWritingMode('ᠮᠣᠩᠭᠣᠯ', WritingMode.horizontalTb),
+      WritingMode.horizontalTb,
+    );
+    expect(
+      resolveWritingMode('  "ᠮᠣᠩᠭᠣᠯ 中文', WritingMode.auto),
+      WritingMode.verticalLr,
+    );
+
+    expect(MglNativeLoader.isLoaded, isFalse);
+  });
+
+  test('mglVersion lazily loads Rust library and returns version', () {
+    expect(mglVersion(), '0.1.0');
+    expect(MglNativeLoader.isLoaded, isTrue);
+  });
+
+  test('MglFontRegistry registers and unregisters NotoSansMongolian bytes', () {
+    MglFontRegistry.clearAll();
+    final fontFile = File('example/assets/fonts/NotoSansMongolian-Regular.ttf');
+    expect(fontFile.existsSync(), isTrue);
+
+    final bytes = fontFile.readAsBytesSync();
+    final fontId = MglFontRegistry.registerBytes(
+      family: 'NotoSansMongolian',
+      bytes: bytes,
+      isDefault: true,
+    );
+
+    expect(fontId, greaterThan(0));
+    expect(MglFontRegistry.glyphCount(fontId), greaterThan(1500));
+    expect(MglFontRegistry.fontCount, 1);
+
+    expect(MglFontRegistry.unregister(fontId), isTrue);
+    expect(MglFontRegistry.fontCount, 0);
+    expect(MglFontRegistry.unregister(fontId), isFalse);
+  });
+
+  test('MglFontRegistry rejects invalid font bytes', () {
+    expect(
+      () => MglFontRegistry.registerBytes(
+        family: 'InvalidFont',
+        bytes: Uint8List.fromList([1, 2, 3, 4]),
+      ),
+      throwsStateError,
+    );
+  });
+}

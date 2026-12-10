@@ -1,0 +1,15 @@
+# Run with `dart run ffigen --config ffigen.yaml`.
+name: MglFfiBindings
+description: |
+  Bindings for `rust/mgl_ffi/include/mgl_ffi.h`.
+
+  Regenerate bindings with `dart run ffigen --config ffigen.yaml`.
+output: 'lib/src/ffi/mgl_ffi_bindings.g.dart'
+headers:
+  entry-points:
+    - 'rust/mgl_ffi/include/mgl_ffi.h'
+  include-directives:
+    - 'rust/mgl_ffi/include/mgl_ffi.h'
+comments:
+  style: any
+  length: full
