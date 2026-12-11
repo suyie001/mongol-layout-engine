@@ -8,6 +8,139 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+typedef struct MglLayoutHandle MglLayoutHandle;
+
+typedef struct MglOutlineHandle MglOutlineHandle;
+
+typedef struct MglShapedHandle MglShapedHandle;
+
+typedef struct MglSpanInput {
+  uint32_t byte_start;
+  uint32_t byte_end;
+  const uint8_t *font_family_utf8;
+  uintptr_t font_family_len;
+  uint32_t font_id;
+  uint16_t weight;
+  bool italic;
+  float font_size;
+  float line_height_factor;
+  uint32_t inline_object_id;
+  float inline_width;
+  float inline_height;
+} MglSpanInput;
+
+typedef struct MglFallbackRunC {
+  uint32_t id;
+  uint32_t byte_start;
+  uint32_t byte_end;
+  uint32_t span_index;
+  float font_size;
+  float line_height_factor;
+  /**
+   * `0 = Rotated`, `1 = Upright`.
+   */
+  uint8_t orientation;
+} MglFallbackRunC;
+
+typedef struct MglExternalMetricC {
+  uint32_t fallback_id;
+  float width;
+  float height;
+} MglExternalMetricC;
+
+typedef struct MglLineC {
+  uint32_t line_index;
+  uint32_t byte_start;
+  uint32_t byte_end;
+  uint32_t range_with_break_end;
+  float x;
+  float width;
+  float height;
+  float center_baseline_x;
+  uint32_t run_start;
+  uint32_t run_count;
+} MglLineC;
+
+typedef struct MglRunC {
+  uint32_t byte_start;
+  uint32_t byte_end;
+  uint32_t span_index;
+  float x;
+  float y;
+  float width;
+  float height;
+  /**
+   * `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`.
+   */
+  uint8_t kind;
+  /**
+   * `0 = Rotated`, `1 = Upright`.
+   */
+  uint8_t orientation;
+  /**
+   * `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
+   */
+  uint32_t ref_id;
+  float font_size;
+  uint32_t glyph_start;
+  uint32_t glyph_count;
+} MglRunC;
+
+typedef struct MglGlyphC {
+  uint32_t glyph_id;
+  uint32_t cluster_start;
+  uint32_t cluster_end;
+  float x;
+  float y;
+  float advance;
+  float x_offset;
+  float y_offset;
+} MglGlyphC;
+
+typedef struct MglLayoutViewC {
+  float width;
+  float height;
+  const struct MglLineC *lines;
+  uintptr_t lines_len;
+  const struct MglRunC *runs;
+  uintptr_t runs_len;
+  const struct MglGlyphC *glyphs;
+  uintptr_t glyphs_len;
+} MglLayoutViewC;
+
+typedef struct MglHitTestC {
+  uint32_t byte_offset;
+  uint32_t line_index;
+  /**
+   * `0 = Upstream`, `1 = Downstream`.
+   */
+  uint8_t affinity;
+} MglHitTestC;
+
+typedef struct MglRectC {
+  float x;
+  float y;
+  float width;
+  float height;
+} MglRectC;
+
+typedef struct MglRangeC {
+  uint32_t start;
+  uint32_t end;
+} MglRangeC;
+
+typedef struct MglOutlineViewC {
+  bool ok;
+  uint16_t units_per_em;
+  /**
+   * Verbs: `0=MoveTo(2)`, `1=LineTo(2)`, `2=QuadTo(4)`, `3=CurveTo(6)`, `4=Close(0)`.
+   */
+  const uint8_t *verbs;
+  uintptr_t verbs_len;
+  const float *coords;
+  uintptr_t coords_len;
+} MglOutlineViewC;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -33,9 +166,57 @@ uint32_t mgl_font_register(const uint8_t *family_utf8,
                            uintptr_t data_len);
 
 /**
+ * Registers an OpenType font with collection `font_index` and explicit `is_default` flag.
+ *
+ * Returns a positive `font_id` on success, or `0` on invalid input or invalid font data.
+ *
+ * # Safety
+ * `family_utf8` must be valid for `family_len` bytes, and `data_ptr` must be valid for `data_len` bytes.
+ */
+uint32_t mgl_font_register_ex(const uint8_t *family_utf8,
+                              uintptr_t family_len,
+                              uint16_t weight,
+                              bool italic,
+                              uint32_t font_index,
+                              bool is_default,
+                              const uint8_t *data_ptr,
+                              uintptr_t data_len);
+
+/**
  * Unregisters a previously registered font by `font_id`.
  */
 bool mgl_font_unregister(uint32_t font_id);
+
+/**
+ * Unregisters all registered fonts matching a UTF-8 family name and returns the removed count.
+ *
+ * # Safety
+ * `family_utf8` must be valid for `family_len` bytes.
+ */
+uint32_t mgl_font_unregister_family(const uint8_t *family_utf8, uintptr_t family_len);
+
+/**
+ * Sets the default fallback `font_id` used when no font family is matched.
+ */
+bool mgl_font_set_default(uint32_t font_id);
+
+/**
+ * Returns the active default `font_id`, or `0` if none is registered.
+ */
+uint32_t mgl_font_default_id(void);
+
+/**
+ * Replaces the Tier 2 in-Rust fallback font chain.
+ *
+ * # Safety
+ * If `len > 0`, `font_ids` must be valid for `len` `u32` elements.
+ */
+void mgl_font_set_fallback_chain(const uint32_t *font_ids, uintptr_t len);
+
+/**
+ * Appends `font_id` to the Tier 2 fallback chain. Returns `false` if `font_id` is not registered.
+ */
+bool mgl_font_add_fallback(uint32_t font_id);
 
 /**
  * Returns the number of currently registered fonts.
@@ -51,6 +232,129 @@ uint32_t mgl_font_glyph_count(uint32_t font_id);
  * Clears all registered fonts from memory.
  */
 void mgl_font_clear_all(void);
+
+/**
+ * Stage A: Segments and shapes UTF-8 text spans via `harfrust`, returning an opaque handle
+ * containing shaped runs and any `FallbackRun`s requiring Flutter system font measurement.
+ *
+ * Must be freed with [`mgl_shaped_free`].
+ *
+ * # Safety
+ * - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+ * - `spans` must be valid for `spans_len` [`MglSpanInput`] entries when `spans_len > 0`.
+ */
+struct MglShapedHandle *mgl_itemize_and_shape(const uint8_t *text_utf8,
+                                              uintptr_t text_len,
+                                              const struct MglSpanInput *spans,
+                                              uintptr_t spans_len);
+
+/**
+ * Returns the number of fallback runs needing external measurement in `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_itemize_and_shape`].
+ */
+uintptr_t mgl_shaped_fallback_count(const struct MglShapedHandle *handle);
+
+/**
+ * Returns a pointer to the contiguous [`MglFallbackRunC`] array owned by `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_itemize_and_shape`].
+ */
+const struct MglFallbackRunC *mgl_shaped_fallbacks_ptr(const struct MglShapedHandle *handle);
+
+/**
+ * Frees a [`MglShapedHandle`] returned by [`mgl_itemize_and_shape`].
+ *
+ * # Safety
+ * `handle` must be null or a live pointer previously returned by [`mgl_itemize_and_shape`],
+ * and must not be used after this call.
+ */
+void mgl_shaped_free(struct MglShapedHandle *handle);
+
+/**
+ * Stage B: Combines external fallback measurements with shaped runs and computes TB-LR columns.
+ *
+ * Must be freed with [`mgl_layout_free`].
+ *
+ * # Safety
+ * - `shaped` must be a valid pointer returned by [`mgl_itemize_and_shape`].
+ * - `external` must be valid for `external_len` [`MglExternalMetricC`] entries when `external_len > 0`.
+ */
+struct MglLayoutHandle *mgl_layout_lines(const struct MglShapedHandle *shaped,
+                                         const struct MglExternalMetricC *external,
+                                         uintptr_t external_len,
+                                         float max_height,
+                                         float default_font_size,
+                                         float default_line_height_factor,
+                                         float caret_thickness);
+
+/**
+ * Returns a flat slice view of the columns, runs, and glyphs owned by `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+ * Returned pointers remain valid until [`mgl_layout_free`] is called on `handle`.
+ */
+struct MglLayoutViewC mgl_layout_view(const struct MglLayoutHandle *handle);
+
+/**
+ * Hit-tests local `(x, y)` paragraph coordinates against `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+ */
+struct MglHitTestC mgl_layout_hit_test(const struct MglLayoutHandle *handle, float x, float y);
+
+/**
+ * Returns the horizontal bar caret rectangle for `byte_offset`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+ */
+struct MglRectC mgl_layout_caret_rect(const struct MglLayoutHandle *handle, uint32_t byte_offset);
+
+/**
+ * Returns the Mongolian NNBSP-preserving word byte range around `byte_offset`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+ */
+struct MglRangeC mgl_layout_word_boundary(const struct MglLayoutHandle *handle,
+                                          uint32_t byte_offset);
+
+/**
+ * Frees a [`MglLayoutHandle`] returned by [`mgl_layout_lines`].
+ *
+ * # Safety
+ * `handle` must be null or a live pointer previously returned by [`mgl_layout_lines`],
+ * and must not be used after this call.
+ */
+void mgl_layout_free(struct MglLayoutHandle *handle);
+
+/**
+ * Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)`.
+ *
+ * Must be freed with [`mgl_outline_free`].
+ */
+struct MglOutlineHandle *mgl_extract_outline(uint32_t font_id, uint32_t glyph_id);
+
+/**
+ * Returns a view of outline verbs and normalized coordinates owned by `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_extract_outline`].
+ */
+struct MglOutlineViewC mgl_outline_view(const struct MglOutlineHandle *handle);
+
+/**
+ * Frees a [`MglOutlineHandle`] returned by [`mgl_extract_outline`].
+ *
+ * # Safety
+ * `handle` must be null or a live pointer previously returned by [`mgl_extract_outline`].
+ */
+void mgl_outline_free(struct MglOutlineHandle *handle);
 
 #ifdef __cplusplus
 }  // extern "C"

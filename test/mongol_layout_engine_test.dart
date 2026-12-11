@@ -1,29 +1,50 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 
 void main() {
   // Ordered first so the process-wide lazy loader starts unloaded.
-  test('lazy FFI loader stays unloaded for horizontalTb and non-Mongolian auto', () {
-    expect(MglNativeLoader.isLoaded, isFalse);
+  testWidgets(
+    'lazy FFI loader stays unloaded for horizontalTb and non-Mongolian auto',
+    (tester) async {
+      expect(MglNativeLoader.isLoaded, isFalse);
 
-    expect(
-      resolveWritingMode('Hello 中文', WritingMode.auto),
-      WritingMode.horizontalTb,
-    );
-    expect(
-      resolveWritingMode('ᠮᠣᠩᠭᠣᠯ', WritingMode.horizontalTb),
-      WritingMode.horizontalTb,
-    );
-    expect(
-      resolveWritingMode('  "ᠮᠣᠩᠭᠣᠯ 中文', WritingMode.auto),
-      WritingMode.verticalLr,
-    );
+      expect(
+        resolveWritingMode('Hello 中文', WritingMode.auto),
+        WritingMode.horizontalTb,
+      );
+      expect(
+        resolveWritingMode('ᠮᠣᠩᠭᠣᠯ', WritingMode.horizontalTb),
+        WritingMode.horizontalTb,
+      );
+      expect(
+        resolveWritingMode('  "ᠮᠣᠩᠭᠣᠯ 中文', WritingMode.auto),
+        WritingMode.verticalLr,
+      );
 
-    expect(MglNativeLoader.isLoaded, isFalse);
-  });
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Column(
+            children: [
+              MglText('Hello 中文 2026', writingMode: WritingMode.horizontalTb),
+              MglText('中文 Hello', writingMode: WritingMode.auto),
+              MglText(
+                'ᠮᠣᠩᠭᠣᠯ forced horizontal',
+                writingMode: WritingMode.horizontalTb,
+              ),
+            ],
+          ),
+        ),
+      );
+
+      expect(find.byType(Text), findsNWidgets(3));
+      expect(MglNativeLoader.isLoaded, isFalse);
+    },
+  );
 
   test('mglVersion lazily loads Rust library and returns version', () {
     expect(mglVersion(), '0.1.0');

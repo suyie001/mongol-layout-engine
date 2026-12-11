@@ -1,13 +1,182 @@
 use std::ffi::c_char;
+use std::ptr;
 use std::slice;
 use std::sync::{OnceLock, RwLock};
 
-use mgl_core::FontRegistry;
+use mgl_core::{
+    Affinity, ExternalMetrics, FontRegistry, InlineObject, LayoutConfig, OutlineCommand,
+    PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput, VerticalLayout, VerticalLineBreaker, extract_outline, segment, shape_runs,
+};
 
 static REGISTRY: OnceLock<RwLock<FontRegistry>> = OnceLock::new();
 
 fn registry() -> &'static RwLock<FontRegistry> {
     REGISTRY.get_or_init(|| RwLock::new(FontRegistry::new()))
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglSpanInput {
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub font_family_utf8: *const u8,
+    pub font_family_len: usize,
+    pub font_id: u32,
+    pub weight: u16,
+    pub italic: bool,
+    pub font_size: f32,
+    pub line_height_factor: f32,
+    pub inline_object_id: u32,
+    pub inline_width: f32,
+    pub inline_height: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglFallbackRunC {
+    pub id: u32,
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub span_index: u32,
+    pub font_size: f32,
+    pub line_height_factor: f32,
+    /// `0 = Rotated`, `1 = Upright`.
+    pub orientation: u8,
+}
+
+pub struct MglShapedHandle {
+    text: String,
+    shaped: ShapedParagraph,
+    fallbacks: Vec<MglFallbackRunC>,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglExternalMetricC {
+    pub fallback_id: u32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglLineC {
+    pub line_index: u32,
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub range_with_break_end: u32,
+    pub x: f32,
+    pub width: f32,
+    pub height: f32,
+    pub center_baseline_x: f32,
+    pub run_start: u32,
+    pub run_count: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglRunC {
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub span_index: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`.
+    pub kind: u8,
+    /// `0 = Rotated`, `1 = Upright`.
+    pub orientation: u8,
+    /// `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
+    pub ref_id: u32,
+    pub font_size: f32,
+    pub glyph_start: u32,
+    pub glyph_count: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglGlyphC {
+    pub glyph_id: u32,
+    pub cluster_start: u32,
+    pub cluster_end: u32,
+    pub x: f32,
+    pub y: f32,
+    pub advance: f32,
+    pub x_offset: f32,
+    pub y_offset: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglLayoutViewC {
+    pub width: f32,
+    pub height: f32,
+    pub lines: *const MglLineC,
+    pub lines_len: usize,
+    pub runs: *const MglRunC,
+    pub runs_len: usize,
+    pub glyphs: *const MglGlyphC,
+    pub glyphs_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglRectC {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglHitTestC {
+    pub byte_offset: u32,
+    pub line_index: u32,
+    /// `0 = Upstream`, `1 = Downstream`.
+    pub affinity: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglRangeC {
+    pub start: u32,
+    pub end: u32,
+}
+
+pub struct MglLayoutHandle {
+    layout: VerticalLayout,
+    lines: Vec<MglLineC>,
+    runs: Vec<MglRunC>,
+    glyphs: Vec<MglGlyphC>,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglOutlineViewC {
+    pub ok: bool,
+    pub units_per_em: u16,
+    /// Verbs: `0=MoveTo(2)`, `1=LineTo(2)`, `2=QuadTo(4)`, `3=CurveTo(6)`, `4=Close(0)`.
+    pub verbs: *const u8,
+    pub verbs_len: usize,
+    pub coords: *const f32,
+    pub coords_len: usize,
+}
+
+pub struct MglOutlineHandle {
+    ok: bool,
+    units_per_em: u16,
+    verbs: Vec<u8>,
+    coords: Vec<f32>,
+}
+
+#[inline]
+fn encode_orientation(orientation: RunOrientation) -> u8 {
+    match orientation {
+        RunOrientation::Rotated => 0,
+        RunOrientation::Upright => 1,
+    }
 }
 
 /// Returns a static NUL-terminated UTF-8 version string for the `mgl_ffi` library.
@@ -31,6 +200,37 @@ pub unsafe extern "C" fn mgl_font_register(
     data_ptr: *const u8,
     data_len: usize,
 ) -> u32 {
+    unsafe {
+        mgl_font_register_ex(
+            family_utf8,
+            family_len,
+            weight,
+            italic,
+            0,
+            false,
+            data_ptr,
+            data_len,
+        )
+    }
+}
+
+/// Registers an OpenType font with collection `font_index` and explicit `is_default` flag.
+///
+/// Returns a positive `font_id` on success, or `0` on invalid input or invalid font data.
+///
+/// # Safety
+/// `family_utf8` must be valid for `family_len` bytes, and `data_ptr` must be valid for `data_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_font_register_ex(
+    family_utf8: *const u8,
+    family_len: usize,
+    weight: u16,
+    italic: bool,
+    font_index: u32,
+    is_default: bool,
+    data_ptr: *const u8,
+    data_len: usize,
+) -> u32 {
     if family_utf8.is_null() || data_ptr.is_null() || family_len == 0 || data_len == 0 {
         return 0;
     }
@@ -45,7 +245,14 @@ pub unsafe extern "C" fn mgl_font_register(
         return 0;
     };
     guard
-        .register(family.to_owned(), weight, italic, font_bytes)
+        .register_with_options(
+            family.to_owned(),
+            weight,
+            italic,
+            font_index,
+            is_default,
+            font_bytes,
+        )
         .unwrap_or(0)
 }
 
@@ -56,6 +263,71 @@ pub extern "C" fn mgl_font_unregister(font_id: u32) -> bool {
         return false;
     };
     guard.unregister(font_id)
+}
+
+/// Unregisters all registered fonts matching a UTF-8 family name and returns the removed count.
+///
+/// # Safety
+/// `family_utf8` must be valid for `family_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_font_unregister_family(
+    family_utf8: *const u8,
+    family_len: usize,
+) -> u32 {
+    if family_utf8.is_null() || family_len == 0 {
+        return 0;
+    }
+    let family_bytes = unsafe { slice::from_raw_parts(family_utf8, family_len) };
+    let Ok(family) = std::str::from_utf8(family_bytes) else {
+        return 0;
+    };
+    let Ok(mut guard) = registry().write() else {
+        return 0;
+    };
+    u32::try_from(guard.unregister_family(family)).unwrap_or(u32::MAX)
+}
+
+/// Sets the default fallback `font_id` used when no font family is matched.
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_font_set_default(font_id: u32) -> bool {
+    let Ok(mut guard) = registry().write() else {
+        return false;
+    };
+    guard.set_default(font_id)
+}
+
+/// Returns the active default `font_id`, or `0` if none is registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_font_default_id() -> u32 {
+    let Ok(guard) = registry().read() else {
+        return 0;
+    };
+    guard.default_font_id().unwrap_or(0)
+}
+
+/// Replaces the Tier 2 in-Rust fallback font chain.
+///
+/// # Safety
+/// If `len > 0`, `font_ids` must be valid for `len` `u32` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_font_set_fallback_chain(font_ids: *const u32, len: usize) {
+    let ids = if len == 0 || font_ids.is_null() {
+        Vec::new()
+    } else {
+        unsafe { slice::from_raw_parts(font_ids, len) }.to_vec()
+    };
+    if let Ok(mut guard) = registry().write() {
+        guard.set_fallback_chain(ids);
+    }
+}
+
+/// Appends `font_id` to the Tier 2 fallback chain. Returns `false` if `font_id` is not registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_font_add_fallback(font_id: u32) -> bool {
+    let Ok(mut guard) = registry().write() else {
+        return false;
+    };
+    guard.add_fallback(font_id)
 }
 
 /// Returns the number of currently registered fonts.
@@ -73,7 +345,10 @@ pub extern "C" fn mgl_font_glyph_count(font_id: u32) -> u32 {
     let Ok(guard) = registry().read() else {
         return 0;
     };
-    guard.get(font_id).map(|f| u32::from(f.glyph_count)).unwrap_or(0)
+    guard
+        .get(font_id)
+        .map(|f| u32::from(f.glyph_count))
+        .unwrap_or(0)
 }
 
 /// Clears all registered fonts from memory.
@@ -81,5 +356,659 @@ pub extern "C" fn mgl_font_glyph_count(font_id: u32) -> u32 {
 pub extern "C" fn mgl_font_clear_all() {
     if let Ok(mut guard) = registry().write() {
         guard.clear();
+    }
+}
+
+/// Stage A: Segments and shapes UTF-8 text spans via `harfrust`, returning an opaque handle
+/// containing shaped runs and any `FallbackRun`s requiring Flutter system font measurement.
+///
+/// Must be freed with [`mgl_shaped_free`].
+///
+/// # Safety
+/// - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+/// - `spans` must be valid for `spans_len` [`MglSpanInput`] entries when `spans_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_itemize_and_shape(
+    text_utf8: *const u8,
+    text_len: usize,
+    spans: *const MglSpanInput,
+    spans_len: usize,
+) -> *mut MglShapedHandle {
+    let text = if text_len == 0 || text_utf8.is_null() {
+        String::new()
+    } else {
+        let bytes = unsafe { slice::from_raw_parts(text_utf8, text_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s.to_owned(),
+            Err(_) => return ptr::null_mut(),
+        }
+    };
+
+    let mut rust_spans = if spans_len == 0 || spans.is_null() {
+        vec![TextSpanInput::plain(0..text.len(), 16.0)]
+    } else {
+        let raw_spans = unsafe { slice::from_raw_parts(spans, spans_len) };
+        let mut parsed = Vec::with_capacity(raw_spans.len());
+        for s in raw_spans {
+            let start = (s.byte_start as usize).min(text.len());
+            let end = (s.byte_end as usize).min(text.len()).max(start);
+            let font_family = if !s.font_family_utf8.is_null() && s.font_family_len > 0 {
+                let fb = unsafe { slice::from_raw_parts(s.font_family_utf8, s.font_family_len) };
+                std::str::from_utf8(fb).ok().map(str::to_owned)
+            } else {
+                None
+            };
+            let inline_object = if s.inline_object_id > 0 {
+                Some(InlineObject {
+                    id: s.inline_object_id,
+                    width: s.inline_width.max(0.0),
+                    height: s.inline_height.max(0.0),
+                })
+            } else {
+                None
+            };
+            parsed.push(TextSpanInput {
+                byte_range: start..end,
+                font_family,
+                font_id: (s.font_id > 0).then_some(s.font_id),
+                weight: if s.weight == 0 { 400 } else { s.weight },
+                italic: s.italic,
+                font_size: if s.font_size > 0.0 { s.font_size } else { 16.0 },
+                line_height_factor: if s.line_height_factor > 0.0 {
+                    s.line_height_factor
+                } else {
+                    1.2
+                },
+                inline_object,
+            });
+        }
+        parsed
+    };
+
+    if rust_spans.is_empty() {
+        rust_spans.push(TextSpanInput::plain(0..text.len(), 16.0));
+    }
+
+    let shaped = {
+        let Ok(guard) = registry().read() else {
+            return ptr::null_mut();
+        };
+        let runs = segment(&text, &rust_spans);
+        shape_runs(&text, &rust_spans, &runs, &guard)
+    };
+
+    let fallbacks: Vec<MglFallbackRunC> = shaped
+        .fallback_runs
+        .iter()
+        .map(|fb| MglFallbackRunC {
+            id: fb.id,
+            byte_start: fb.byte_range.start as u32,
+            byte_end: fb.byte_range.end as u32,
+            span_index: fb.span_index as u32,
+            font_size: fb.font_size,
+            line_height_factor: fb.line_height_factor,
+            orientation: encode_orientation(fb.orientation),
+        })
+        .collect();
+
+    Box::into_raw(Box::new(MglShapedHandle {
+        text,
+        shaped,
+        fallbacks,
+    }))
+}
+
+/// Returns the number of fallback runs needing external measurement in `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_itemize_and_shape`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_shaped_fallback_count(handle: *const MglShapedHandle) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    unsafe { (*handle).fallbacks.len() }
+}
+
+/// Returns a pointer to the contiguous [`MglFallbackRunC`] array owned by `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_itemize_and_shape`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_shaped_fallbacks_ptr(
+    handle: *const MglShapedHandle,
+) -> *const MglFallbackRunC {
+    if handle.is_null() {
+        return ptr::null();
+    }
+    let fallbacks = unsafe { &(*handle).fallbacks };
+    if fallbacks.is_empty() {
+        ptr::null()
+    } else {
+        fallbacks.as_ptr()
+    }
+}
+
+/// Frees a [`MglShapedHandle`] returned by [`mgl_itemize_and_shape`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer previously returned by [`mgl_itemize_and_shape`],
+/// and must not be used after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_shaped_free(handle: *mut MglShapedHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+/// Stage B: Combines external fallback measurements with shaped runs and computes TB-LR columns.
+///
+/// Must be freed with [`mgl_layout_free`].
+///
+/// # Safety
+/// - `shaped` must be a valid pointer returned by [`mgl_itemize_and_shape`].
+/// - `external` must be valid for `external_len` [`MglExternalMetricC`] entries when `external_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_lines(
+    shaped: *const MglShapedHandle,
+    external: *const MglExternalMetricC,
+    external_len: usize,
+    max_height: f32,
+    default_font_size: f32,
+    default_line_height_factor: f32,
+    caret_thickness: f32,
+) -> *mut MglLayoutHandle {
+    if shaped.is_null() {
+        return ptr::null_mut();
+    }
+    let shaped_ref = unsafe { &*shaped };
+
+    let mut ext = ExternalMetrics::new();
+    if external_len > 0 && !external.is_null() {
+        let items = unsafe { slice::from_raw_parts(external, external_len) };
+        for item in items {
+            ext.insert(item.fallback_id, item.width, item.height);
+        }
+    }
+
+    let config = LayoutConfig {
+        max_height,
+        default_font_size: if default_font_size > 0.0 {
+            default_font_size
+        } else {
+            16.0
+        },
+        default_line_height_factor: if default_line_height_factor > 0.0 {
+            default_line_height_factor
+        } else {
+            1.2
+        },
+        caret_thickness: if caret_thickness > 0.0 {
+            caret_thickness
+        } else {
+            2.0
+        },
+    };
+
+    let layout = VerticalLineBreaker::layout(&shaped_ref.text, &shaped_ref.shaped, &ext, &config);
+
+    let mut lines_c = Vec::with_capacity(layout.lines.len());
+    let mut runs_c = Vec::new();
+    let mut glyphs_c = Vec::new();
+
+    for line in &layout.lines {
+        let run_start = runs_c.len() as u32;
+        for run in &line.runs {
+            let (kind, orientation, ref_id, font_size, glyph_start, glyph_count) = match &run.kind
+            {
+                PositionedRunKind::Glyphs {
+                    font_id,
+                    font_size,
+                    orientation,
+                    glyphs,
+                } => {
+                    let g_start = glyphs_c.len() as u32;
+                    for g in glyphs {
+                        glyphs_c.push(MglGlyphC {
+                            glyph_id: g.glyph_id,
+                            cluster_start: g.cluster_start as u32,
+                            cluster_end: g.cluster_end as u32,
+                            x: g.x,
+                            y: g.y,
+                            advance: g.advance,
+                            x_offset: g.x_offset,
+                            y_offset: g.y_offset,
+                        });
+                    }
+                    (
+                        0u8,
+                        encode_orientation(*orientation),
+                        *font_id,
+                        *font_size,
+                        g_start,
+                        glyphs.len() as u32,
+                    )
+                }
+                PositionedRunKind::Fallback {
+                    fallback_id,
+                    font_size,
+                    orientation,
+                } => (
+                    1u8,
+                    encode_orientation(*orientation),
+                    *fallback_id,
+                    *font_size,
+                    0,
+                    0,
+                ),
+                PositionedRunKind::InlineObject { object_id } => {
+                    (2u8, 1u8, *object_id, 0.0, 0, 0)
+                }
+            };
+
+            runs_c.push(MglRunC {
+                byte_start: run.byte_range.start as u32,
+                byte_end: run.byte_range.end as u32,
+                span_index: run.span_index as u32,
+                x: run.x,
+                y: run.y,
+                width: run.width,
+                height: run.height,
+                kind,
+                orientation,
+                ref_id,
+                font_size,
+                glyph_start,
+                glyph_count,
+            });
+        }
+        let run_count = (runs_c.len() as u32) - run_start;
+        lines_c.push(MglLineC {
+            line_index: line.line_index as u32,
+            byte_start: line.byte_range.start as u32,
+            byte_end: line.byte_range.end as u32,
+            range_with_break_end: line.range_with_break.end as u32,
+            x: line.x,
+            width: line.width,
+            height: line.height,
+            center_baseline_x: line.center_baseline_x,
+            run_start,
+            run_count,
+        });
+    }
+
+    Box::into_raw(Box::new(MglLayoutHandle {
+        layout,
+        lines: lines_c,
+        runs: runs_c,
+        glyphs: glyphs_c,
+    }))
+}
+
+/// Returns a flat slice view of the columns, runs, and glyphs owned by `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+/// Returned pointers remain valid until [`mgl_layout_free`] is called on `handle`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_view(handle: *const MglLayoutHandle) -> MglLayoutViewC {
+    if handle.is_null() {
+        return MglLayoutViewC {
+            width: 0.0,
+            height: 0.0,
+            lines: ptr::null(),
+            lines_len: 0,
+            runs: ptr::null(),
+            runs_len: 0,
+            glyphs: ptr::null(),
+            glyphs_len: 0,
+        };
+    }
+    let h = unsafe { &*handle };
+    MglLayoutViewC {
+        width: h.layout.width,
+        height: h.layout.height,
+        lines: if h.lines.is_empty() {
+            ptr::null()
+        } else {
+            h.lines.as_ptr()
+        },
+        lines_len: h.lines.len(),
+        runs: if h.runs.is_empty() {
+            ptr::null()
+        } else {
+            h.runs.as_ptr()
+        },
+        runs_len: h.runs.len(),
+        glyphs: if h.glyphs.is_empty() {
+            ptr::null()
+        } else {
+            h.glyphs.as_ptr()
+        },
+        glyphs_len: h.glyphs.len(),
+    }
+}
+
+/// Hit-tests local `(x, y)` paragraph coordinates against `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_hit_test(
+    handle: *const MglLayoutHandle,
+    x: f32,
+    y: f32,
+) -> MglHitTestC {
+    if handle.is_null() {
+        return MglHitTestC {
+            byte_offset: 0,
+            line_index: 0,
+            affinity: 1,
+        };
+    }
+    let h = unsafe { &*handle };
+    let res = h.layout.hit_test(x, y);
+    MglHitTestC {
+        byte_offset: res.byte_offset as u32,
+        line_index: res.line_index as u32,
+        affinity: match res.affinity {
+            Affinity::Upstream => 0,
+            Affinity::Downstream => 1,
+        },
+    }
+}
+
+/// Returns the horizontal bar caret rectangle for `byte_offset`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_caret_rect(
+    handle: *const MglLayoutHandle,
+    byte_offset: u32,
+) -> MglRectC {
+    if handle.is_null() {
+        return MglRectC {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+    }
+    let h = unsafe { &*handle };
+    let rect = h.layout.caret_rect(byte_offset as usize);
+    MglRectC {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// Returns the Mongolian NNBSP-preserving word byte range around `byte_offset`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_word_boundary(
+    handle: *const MglLayoutHandle,
+    byte_offset: u32,
+) -> MglRangeC {
+    if handle.is_null() {
+        return MglRangeC { start: 0, end: 0 };
+    }
+    let h = unsafe { &*handle };
+    let range = h.layout.word_boundary_at(byte_offset as usize);
+    MglRangeC {
+        start: range.start as u32,
+        end: range.end as u32,
+    }
+}
+
+/// Frees a [`MglLayoutHandle`] returned by [`mgl_layout_lines`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer previously returned by [`mgl_layout_lines`],
+/// and must not be used after this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_free(handle: *mut MglLayoutHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)`.
+///
+/// Must be freed with [`mgl_outline_free`].
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_extract_outline(font_id: u32, glyph_id: u32) -> *mut MglOutlineHandle {
+    let extracted = {
+        let Ok(guard) = registry().read() else {
+            return Box::into_raw(Box::new(MglOutlineHandle {
+                ok: false,
+                units_per_em: 0,
+                verbs: Vec::new(),
+                coords: Vec::new(),
+            }));
+        };
+        extract_outline(&guard, font_id, glyph_id)
+    };
+
+    let handle = match extracted {
+        Ok(outline) => {
+            let mut verbs = Vec::with_capacity(outline.commands.len());
+            let mut coords = Vec::with_capacity(outline.commands.len() * 2);
+            for cmd in outline.commands {
+                match cmd {
+                    OutlineCommand::MoveTo { x, y } => {
+                        verbs.push(0);
+                        coords.push(x);
+                        coords.push(y);
+                    }
+                    OutlineCommand::LineTo { x, y } => {
+                        verbs.push(1);
+                        coords.push(x);
+                        coords.push(y);
+                    }
+                    OutlineCommand::QuadTo { cx, cy, x, y } => {
+                        verbs.push(2);
+                        coords.push(cx);
+                        coords.push(cy);
+                        coords.push(x);
+                        coords.push(y);
+                    }
+                    OutlineCommand::CurveTo {
+                        cx0,
+                        cy0,
+                        cx1,
+                        cy1,
+                        x,
+                        y,
+                    } => {
+                        verbs.push(3);
+                        coords.push(cx0);
+                        coords.push(cy0);
+                        coords.push(cx1);
+                        coords.push(cy1);
+                        coords.push(x);
+                        coords.push(y);
+                    }
+                    OutlineCommand::Close => {
+                        verbs.push(4);
+                    }
+                }
+            }
+            MglOutlineHandle {
+                ok: true,
+                units_per_em: outline.units_per_em,
+                verbs,
+                coords,
+            }
+        }
+        Err(_) => MglOutlineHandle {
+            ok: false,
+            units_per_em: 0,
+            verbs: Vec::new(),
+            coords: Vec::new(),
+        },
+    };
+
+    Box::into_raw(Box::new(handle))
+}
+
+/// Returns a view of outline verbs and normalized coordinates owned by `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_extract_outline`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_outline_view(handle: *const MglOutlineHandle) -> MglOutlineViewC {
+    if handle.is_null() {
+        return MglOutlineViewC {
+            ok: false,
+            units_per_em: 0,
+            verbs: ptr::null(),
+            verbs_len: 0,
+            coords: ptr::null(),
+            coords_len: 0,
+        };
+    }
+    let h = unsafe { &*handle };
+    MglOutlineViewC {
+        ok: h.ok,
+        units_per_em: h.units_per_em,
+        verbs: if h.verbs.is_empty() {
+            ptr::null()
+        } else {
+            h.verbs.as_ptr()
+        },
+        verbs_len: h.verbs.len(),
+        coords: if h.coords.is_empty() {
+            ptr::null()
+        } else {
+            h.coords.as_ptr()
+        },
+        coords_len: h.coords.len(),
+    }
+}
+
+/// Frees a [`MglOutlineHandle`] returned by [`mgl_extract_outline`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer previously returned by [`mgl_extract_outline`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_outline_free(handle: *mut MglOutlineHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn ffi_c_abi_two_phase_layout_and_outline_roundtrip() {
+        mgl_font_clear_all();
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let font_path =
+            manifest_dir.join("../../example/assets/fonts/NotoSansMongolian-Regular.ttf");
+        let bytes = std::fs::read(&font_path).expect("read NotoSansMongolian");
+
+        let fam = b"NotoSansMongolian";
+        let font_id = unsafe {
+            mgl_font_register_ex(
+                fam.as_ptr(),
+                fam.len(),
+                400,
+                false,
+                0,
+                true,
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        };
+        assert!(font_id > 0);
+        assert_eq!(mgl_font_default_id(), font_id);
+        assert_eq!(mgl_font_count(), 1);
+
+        let text = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ 传统 🎯 ᠪᠢᠴᠢᠭ";
+        let span = MglSpanInput {
+            byte_start: 0,
+            byte_end: text.len() as u32,
+            font_family_utf8: fam.as_ptr(),
+            font_family_len: fam.len(),
+            font_id,
+            weight: 400,
+            italic: false,
+            font_size: 20.0,
+            line_height_factor: 1.2,
+            inline_object_id: 0,
+            inline_width: 0.0,
+            inline_height: 0.0,
+        };
+
+        let shaped = unsafe { mgl_itemize_and_shape(text.as_ptr(), text.len(), &span, 1) };
+        assert!(!shaped.is_null());
+
+        let fb_count = unsafe { mgl_shaped_fallback_count(shaped) };
+        assert_eq!(fb_count, 3); // '传', '统', '🎯'
+        let fb_slice = unsafe { slice::from_raw_parts(mgl_shaped_fallbacks_ptr(shaped), fb_count) };
+        let metrics: Vec<MglExternalMetricC> = fb_slice
+            .iter()
+            .map(|fb| MglExternalMetricC {
+                fallback_id: fb.id,
+                width: 24.0,
+                height: 22.0,
+            })
+            .collect();
+
+        let layout = unsafe {
+            mgl_layout_lines(
+                shaped,
+                metrics.as_ptr(),
+                metrics.len(),
+                180.0,
+                20.0,
+                1.2,
+                2.0,
+            )
+        };
+        assert!(!layout.is_null());
+
+        let view = unsafe { mgl_layout_view(layout) };
+        assert!(view.lines_len >= 2);
+        assert!(view.runs_len >= 3);
+        assert!(view.glyphs_len > 10);
+
+        let glyphs = unsafe { slice::from_raw_parts(view.glyphs, view.glyphs_len) };
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0));
+
+        // Extract outline for first shaped Mongolian glyph.
+        let first_gid = glyphs[0].glyph_id;
+        let outline = mgl_extract_outline(font_id, first_gid);
+        let ov = unsafe { mgl_outline_view(outline) };
+        assert!(ov.ok);
+        assert_eq!(ov.units_per_em, 1000);
+        assert!(ov.verbs_len > 0);
+        assert!(ov.coords_len > 0);
+        unsafe { mgl_outline_free(outline) };
+
+        let word = unsafe { mgl_layout_word_boundary(layout, 3) };
+        assert_eq!(&text[word.start as usize..word.end as usize], "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ");
+
+        let ht = unsafe { mgl_layout_hit_test(layout, 10.0, 5.0) };
+        assert_eq!(ht.line_index, 0);
+
+        let caret = unsafe { mgl_layout_caret_rect(layout, 0) };
+        assert!(caret.width > 0.0);
+
+        unsafe {
+            mgl_layout_free(layout);
+            mgl_shaped_free(shaped);
+        }
+        assert_eq!(unsafe { mgl_font_unregister_family(fam.as_ptr(), fam.len()) }, 1);
+        assert_eq!(mgl_font_count(), 0);
     }
 }

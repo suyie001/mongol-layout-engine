@@ -83,6 +83,63 @@ class MglFfiBindings {
         )
       >();
 
+  /// Registers an OpenType font with collection `font_index` and explicit `is_default` flag.
+  ///
+  /// Returns a positive `font_id` on success, or `0` on invalid input or invalid font data.
+  ///
+  /// # Safety
+  /// `family_utf8` must be valid for `family_len` bytes, and `data_ptr` must be valid for `data_len` bytes.
+  int mgl_font_register_ex(
+    ffi.Pointer<ffi.Uint8> family_utf8,
+    int family_len,
+    int weight,
+    bool italic,
+    int font_index,
+    bool is_default,
+    ffi.Pointer<ffi.Uint8> data_ptr,
+    int data_len,
+  ) {
+    return _mgl_font_register_ex(
+      family_utf8,
+      family_len,
+      weight,
+      italic,
+      font_index,
+      is_default,
+      data_ptr,
+      data_len,
+    );
+  }
+
+  late final _mgl_font_register_exPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Uint32 Function(
+            ffi.Pointer<ffi.Uint8>,
+            ffi.UintPtr,
+            ffi.Uint16,
+            ffi.Bool,
+            ffi.Uint32,
+            ffi.Bool,
+            ffi.Pointer<ffi.Uint8>,
+            ffi.UintPtr,
+          )
+        >
+      >('mgl_font_register_ex');
+  late final _mgl_font_register_ex = _mgl_font_register_exPtr
+      .asFunction<
+        int Function(
+          ffi.Pointer<ffi.Uint8>,
+          int,
+          int,
+          bool,
+          int,
+          bool,
+          ffi.Pointer<ffi.Uint8>,
+          int,
+        )
+      >();
+
   /// Unregisters a previously registered font by `font_id`.
   bool mgl_font_unregister(int font_id) {
     return _mgl_font_unregister(font_id);
@@ -93,6 +150,77 @@ class MglFfiBindings {
         'mgl_font_unregister',
       );
   late final _mgl_font_unregister = _mgl_font_unregisterPtr
+      .asFunction<bool Function(int)>();
+
+  /// Unregisters all registered fonts matching a UTF-8 family name and returns the removed count.
+  ///
+  /// # Safety
+  /// `family_utf8` must be valid for `family_len` bytes.
+  int mgl_font_unregister_family(
+    ffi.Pointer<ffi.Uint8> family_utf8,
+    int family_len,
+  ) {
+    return _mgl_font_unregister_family(family_utf8, family_len);
+  }
+
+  late final _mgl_font_unregister_familyPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Uint32 Function(ffi.Pointer<ffi.Uint8>, ffi.UintPtr)
+        >
+      >('mgl_font_unregister_family');
+  late final _mgl_font_unregister_family = _mgl_font_unregister_familyPtr
+      .asFunction<int Function(ffi.Pointer<ffi.Uint8>, int)>();
+
+  /// Sets the default fallback `font_id` used when no font family is matched.
+  bool mgl_font_set_default(int font_id) {
+    return _mgl_font_set_default(font_id);
+  }
+
+  late final _mgl_font_set_defaultPtr =
+      _lookup<ffi.NativeFunction<ffi.Bool Function(ffi.Uint32)>>(
+        'mgl_font_set_default',
+      );
+  late final _mgl_font_set_default = _mgl_font_set_defaultPtr
+      .asFunction<bool Function(int)>();
+
+  /// Returns the active default `font_id`, or `0` if none is registered.
+  int mgl_font_default_id() {
+    return _mgl_font_default_id();
+  }
+
+  late final _mgl_font_default_idPtr =
+      _lookup<ffi.NativeFunction<ffi.Uint32 Function()>>('mgl_font_default_id');
+  late final _mgl_font_default_id = _mgl_font_default_idPtr
+      .asFunction<int Function()>();
+
+  /// Replaces the Tier 2 in-Rust fallback font chain.
+  ///
+  /// # Safety
+  /// If `len > 0`, `font_ids` must be valid for `len` `u32` elements.
+  void mgl_font_set_fallback_chain(ffi.Pointer<ffi.Uint32> font_ids, int len) {
+    return _mgl_font_set_fallback_chain(font_ids, len);
+  }
+
+  late final _mgl_font_set_fallback_chainPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Void Function(ffi.Pointer<ffi.Uint32>, ffi.UintPtr)
+        >
+      >('mgl_font_set_fallback_chain');
+  late final _mgl_font_set_fallback_chain = _mgl_font_set_fallback_chainPtr
+      .asFunction<void Function(ffi.Pointer<ffi.Uint32>, int)>();
+
+  /// Appends `font_id` to the Tier 2 fallback chain. Returns `false` if `font_id` is not registered.
+  bool mgl_font_add_fallback(int font_id) {
+    return _mgl_font_add_fallback(font_id);
+  }
+
+  late final _mgl_font_add_fallbackPtr =
+      _lookup<ffi.NativeFunction<ffi.Bool Function(ffi.Uint32)>>(
+        'mgl_font_add_fallback',
+      );
+  late final _mgl_font_add_fallback = _mgl_font_add_fallbackPtr
       .asFunction<bool Function(int)>();
 
   /// Returns the number of currently registered fonts.
@@ -125,4 +253,553 @@ class MglFfiBindings {
       _lookup<ffi.NativeFunction<ffi.Void Function()>>('mgl_font_clear_all');
   late final _mgl_font_clear_all = _mgl_font_clear_allPtr
       .asFunction<void Function()>();
+
+  /// Stage A: Segments and shapes UTF-8 text spans via `harfrust`, returning an opaque handle
+  /// containing shaped runs and any `FallbackRun`s requiring Flutter system font measurement.
+  ///
+  /// Must be freed with [`mgl_shaped_free`].
+  ///
+  /// # Safety
+  /// - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+  /// - `spans` must be valid for `spans_len` [`MglSpanInput`] entries when `spans_len > 0`.
+  ffi.Pointer<MglShapedHandle> mgl_itemize_and_shape(
+    ffi.Pointer<ffi.Uint8> text_utf8,
+    int text_len,
+    ffi.Pointer<MglSpanInput> spans,
+    int spans_len,
+  ) {
+    return _mgl_itemize_and_shape(text_utf8, text_len, spans, spans_len);
+  }
+
+  late final _mgl_itemize_and_shapePtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Pointer<MglShapedHandle> Function(
+            ffi.Pointer<ffi.Uint8>,
+            ffi.UintPtr,
+            ffi.Pointer<MglSpanInput>,
+            ffi.UintPtr,
+          )
+        >
+      >('mgl_itemize_and_shape');
+  late final _mgl_itemize_and_shape = _mgl_itemize_and_shapePtr
+      .asFunction<
+        ffi.Pointer<MglShapedHandle> Function(
+          ffi.Pointer<ffi.Uint8>,
+          int,
+          ffi.Pointer<MglSpanInput>,
+          int,
+        )
+      >();
+
+  /// Returns the number of fallback runs needing external measurement in `handle`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_itemize_and_shape`].
+  int mgl_shaped_fallback_count(ffi.Pointer<MglShapedHandle> handle) {
+    return _mgl_shaped_fallback_count(handle);
+  }
+
+  late final _mgl_shaped_fallback_countPtr =
+      _lookup<
+        ffi.NativeFunction<ffi.UintPtr Function(ffi.Pointer<MglShapedHandle>)>
+      >('mgl_shaped_fallback_count');
+  late final _mgl_shaped_fallback_count = _mgl_shaped_fallback_countPtr
+      .asFunction<int Function(ffi.Pointer<MglShapedHandle>)>();
+
+  /// Returns a pointer to the contiguous [`MglFallbackRunC`] array owned by `handle`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_itemize_and_shape`].
+  ffi.Pointer<MglFallbackRunC> mgl_shaped_fallbacks_ptr(
+    ffi.Pointer<MglShapedHandle> handle,
+  ) {
+    return _mgl_shaped_fallbacks_ptr(handle);
+  }
+
+  late final _mgl_shaped_fallbacks_ptrPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Pointer<MglFallbackRunC> Function(ffi.Pointer<MglShapedHandle>)
+        >
+      >('mgl_shaped_fallbacks_ptr');
+  late final _mgl_shaped_fallbacks_ptr = _mgl_shaped_fallbacks_ptrPtr
+      .asFunction<
+        ffi.Pointer<MglFallbackRunC> Function(ffi.Pointer<MglShapedHandle>)
+      >();
+
+  /// Frees a [`MglShapedHandle`] returned by [`mgl_itemize_and_shape`].
+  ///
+  /// # Safety
+  /// `handle` must be null or a live pointer previously returned by [`mgl_itemize_and_shape`],
+  /// and must not be used after this call.
+  void mgl_shaped_free(ffi.Pointer<MglShapedHandle> handle) {
+    return _mgl_shaped_free(handle);
+  }
+
+  late final _mgl_shaped_freePtr =
+      _lookup<
+        ffi.NativeFunction<ffi.Void Function(ffi.Pointer<MglShapedHandle>)>
+      >('mgl_shaped_free');
+  late final _mgl_shaped_free = _mgl_shaped_freePtr
+      .asFunction<void Function(ffi.Pointer<MglShapedHandle>)>();
+
+  /// Stage B: Combines external fallback measurements with shaped runs and computes TB-LR columns.
+  ///
+  /// Must be freed with [`mgl_layout_free`].
+  ///
+  /// # Safety
+  /// - `shaped` must be a valid pointer returned by [`mgl_itemize_and_shape`].
+  /// - `external` must be valid for `external_len` [`MglExternalMetricC`] entries when `external_len > 0`.
+  ffi.Pointer<MglLayoutHandle> mgl_layout_lines(
+    ffi.Pointer<MglShapedHandle> shaped,
+    ffi.Pointer<MglExternalMetricC> external,
+    int external_len,
+    double max_height,
+    double default_font_size,
+    double default_line_height_factor,
+    double caret_thickness,
+  ) {
+    return _mgl_layout_lines(
+      shaped,
+      external,
+      external_len,
+      max_height,
+      default_font_size,
+      default_line_height_factor,
+      caret_thickness,
+    );
+  }
+
+  late final _mgl_layout_linesPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Pointer<MglLayoutHandle> Function(
+            ffi.Pointer<MglShapedHandle>,
+            ffi.Pointer<MglExternalMetricC>,
+            ffi.UintPtr,
+            ffi.Float,
+            ffi.Float,
+            ffi.Float,
+            ffi.Float,
+          )
+        >
+      >('mgl_layout_lines');
+  late final _mgl_layout_lines = _mgl_layout_linesPtr
+      .asFunction<
+        ffi.Pointer<MglLayoutHandle> Function(
+          ffi.Pointer<MglShapedHandle>,
+          ffi.Pointer<MglExternalMetricC>,
+          int,
+          double,
+          double,
+          double,
+          double,
+        )
+      >();
+
+  /// Returns a flat slice view of the columns, runs, and glyphs owned by `handle`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+  /// Returned pointers remain valid until [`mgl_layout_free`] is called on `handle`.
+  MglLayoutViewC mgl_layout_view(ffi.Pointer<MglLayoutHandle> handle) {
+    return _mgl_layout_view(handle);
+  }
+
+  late final _mgl_layout_viewPtr =
+      _lookup<
+        ffi.NativeFunction<
+          MglLayoutViewC Function(ffi.Pointer<MglLayoutHandle>)
+        >
+      >('mgl_layout_view');
+  late final _mgl_layout_view = _mgl_layout_viewPtr
+      .asFunction<MglLayoutViewC Function(ffi.Pointer<MglLayoutHandle>)>();
+
+  /// Hit-tests local `(x, y)` paragraph coordinates against `handle`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+  MglHitTestC mgl_layout_hit_test(
+    ffi.Pointer<MglLayoutHandle> handle,
+    double x,
+    double y,
+  ) {
+    return _mgl_layout_hit_test(handle, x, y);
+  }
+
+  late final _mgl_layout_hit_testPtr =
+      _lookup<
+        ffi.NativeFunction<
+          MglHitTestC Function(
+            ffi.Pointer<MglLayoutHandle>,
+            ffi.Float,
+            ffi.Float,
+          )
+        >
+      >('mgl_layout_hit_test');
+  late final _mgl_layout_hit_test = _mgl_layout_hit_testPtr
+      .asFunction<
+        MglHitTestC Function(ffi.Pointer<MglLayoutHandle>, double, double)
+      >();
+
+  /// Returns the horizontal bar caret rectangle for `byte_offset`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+  MglRectC mgl_layout_caret_rect(
+    ffi.Pointer<MglLayoutHandle> handle,
+    int byte_offset,
+  ) {
+    return _mgl_layout_caret_rect(handle, byte_offset);
+  }
+
+  late final _mgl_layout_caret_rectPtr =
+      _lookup<
+        ffi.NativeFunction<
+          MglRectC Function(ffi.Pointer<MglLayoutHandle>, ffi.Uint32)
+        >
+      >('mgl_layout_caret_rect');
+  late final _mgl_layout_caret_rect = _mgl_layout_caret_rectPtr
+      .asFunction<MglRectC Function(ffi.Pointer<MglLayoutHandle>, int)>();
+
+  /// Returns the Mongolian NNBSP-preserving word byte range around `byte_offset`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+  MglRangeC mgl_layout_word_boundary(
+    ffi.Pointer<MglLayoutHandle> handle,
+    int byte_offset,
+  ) {
+    return _mgl_layout_word_boundary(handle, byte_offset);
+  }
+
+  late final _mgl_layout_word_boundaryPtr =
+      _lookup<
+        ffi.NativeFunction<
+          MglRangeC Function(ffi.Pointer<MglLayoutHandle>, ffi.Uint32)
+        >
+      >('mgl_layout_word_boundary');
+  late final _mgl_layout_word_boundary = _mgl_layout_word_boundaryPtr
+      .asFunction<MglRangeC Function(ffi.Pointer<MglLayoutHandle>, int)>();
+
+  /// Frees a [`MglLayoutHandle`] returned by [`mgl_layout_lines`].
+  ///
+  /// # Safety
+  /// `handle` must be null or a live pointer previously returned by [`mgl_layout_lines`],
+  /// and must not be used after this call.
+  void mgl_layout_free(ffi.Pointer<MglLayoutHandle> handle) {
+    return _mgl_layout_free(handle);
+  }
+
+  late final _mgl_layout_freePtr =
+      _lookup<
+        ffi.NativeFunction<ffi.Void Function(ffi.Pointer<MglLayoutHandle>)>
+      >('mgl_layout_free');
+  late final _mgl_layout_free = _mgl_layout_freePtr
+      .asFunction<void Function(ffi.Pointer<MglLayoutHandle>)>();
+
+  /// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)`.
+  ///
+  /// Must be freed with [`mgl_outline_free`].
+  ffi.Pointer<MglOutlineHandle> mgl_extract_outline(int font_id, int glyph_id) {
+    return _mgl_extract_outline(font_id, glyph_id);
+  }
+
+  late final _mgl_extract_outlinePtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Pointer<MglOutlineHandle> Function(ffi.Uint32, ffi.Uint32)
+        >
+      >('mgl_extract_outline');
+  late final _mgl_extract_outline = _mgl_extract_outlinePtr
+      .asFunction<ffi.Pointer<MglOutlineHandle> Function(int, int)>();
+
+  /// Returns a view of outline verbs and normalized coordinates owned by `handle`.
+  ///
+  /// # Safety
+  /// `handle` must be null or a valid pointer returned by [`mgl_extract_outline`].
+  MglOutlineViewC mgl_outline_view(ffi.Pointer<MglOutlineHandle> handle) {
+    return _mgl_outline_view(handle);
+  }
+
+  late final _mgl_outline_viewPtr =
+      _lookup<
+        ffi.NativeFunction<
+          MglOutlineViewC Function(ffi.Pointer<MglOutlineHandle>)
+        >
+      >('mgl_outline_view');
+  late final _mgl_outline_view = _mgl_outline_viewPtr
+      .asFunction<MglOutlineViewC Function(ffi.Pointer<MglOutlineHandle>)>();
+
+  /// Frees a [`MglOutlineHandle`] returned by [`mgl_extract_outline`].
+  ///
+  /// # Safety
+  /// `handle` must be null or a live pointer previously returned by [`mgl_extract_outline`].
+  void mgl_outline_free(ffi.Pointer<MglOutlineHandle> handle) {
+    return _mgl_outline_free(handle);
+  }
+
+  late final _mgl_outline_freePtr =
+      _lookup<
+        ffi.NativeFunction<ffi.Void Function(ffi.Pointer<MglOutlineHandle>)>
+      >('mgl_outline_free');
+  late final _mgl_outline_free = _mgl_outline_freePtr
+      .asFunction<void Function(ffi.Pointer<MglOutlineHandle>)>();
+}
+
+final class MglLayoutHandle extends ffi.Opaque {}
+
+final class MglOutlineHandle extends ffi.Opaque {}
+
+final class MglShapedHandle extends ffi.Opaque {}
+
+final class MglSpanInput extends ffi.Struct {
+  @ffi.Uint32()
+  external int byte_start;
+
+  @ffi.Uint32()
+  external int byte_end;
+
+  external ffi.Pointer<ffi.Uint8> font_family_utf8;
+
+  @ffi.UintPtr()
+  external int font_family_len;
+
+  @ffi.Uint32()
+  external int font_id;
+
+  @ffi.Uint16()
+  external int weight;
+
+  @ffi.Bool()
+  external bool italic;
+
+  @ffi.Float()
+  external double font_size;
+
+  @ffi.Float()
+  external double line_height_factor;
+
+  @ffi.Uint32()
+  external int inline_object_id;
+
+  @ffi.Float()
+  external double inline_width;
+
+  @ffi.Float()
+  external double inline_height;
+}
+
+final class MglFallbackRunC extends ffi.Struct {
+  @ffi.Uint32()
+  external int id;
+
+  @ffi.Uint32()
+  external int byte_start;
+
+  @ffi.Uint32()
+  external int byte_end;
+
+  @ffi.Uint32()
+  external int span_index;
+
+  @ffi.Float()
+  external double font_size;
+
+  @ffi.Float()
+  external double line_height_factor;
+
+  /// `0 = Rotated`, `1 = Upright`.
+  @ffi.Uint8()
+  external int orientation;
+}
+
+final class MglExternalMetricC extends ffi.Struct {
+  @ffi.Uint32()
+  external int fallback_id;
+
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+}
+
+final class MglLineC extends ffi.Struct {
+  @ffi.Uint32()
+  external int line_index;
+
+  @ffi.Uint32()
+  external int byte_start;
+
+  @ffi.Uint32()
+  external int byte_end;
+
+  @ffi.Uint32()
+  external int range_with_break_end;
+
+  @ffi.Float()
+  external double x;
+
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+
+  @ffi.Float()
+  external double center_baseline_x;
+
+  @ffi.Uint32()
+  external int run_start;
+
+  @ffi.Uint32()
+  external int run_count;
+}
+
+final class MglRunC extends ffi.Struct {
+  @ffi.Uint32()
+  external int byte_start;
+
+  @ffi.Uint32()
+  external int byte_end;
+
+  @ffi.Uint32()
+  external int span_index;
+
+  @ffi.Float()
+  external double x;
+
+  @ffi.Float()
+  external double y;
+
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+
+  /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`.
+  @ffi.Uint8()
+  external int kind;
+
+  /// `0 = Rotated`, `1 = Upright`.
+  @ffi.Uint8()
+  external int orientation;
+
+  /// `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
+  @ffi.Uint32()
+  external int ref_id;
+
+  @ffi.Float()
+  external double font_size;
+
+  @ffi.Uint32()
+  external int glyph_start;
+
+  @ffi.Uint32()
+  external int glyph_count;
+}
+
+final class MglGlyphC extends ffi.Struct {
+  @ffi.Uint32()
+  external int glyph_id;
+
+  @ffi.Uint32()
+  external int cluster_start;
+
+  @ffi.Uint32()
+  external int cluster_end;
+
+  @ffi.Float()
+  external double x;
+
+  @ffi.Float()
+  external double y;
+
+  @ffi.Float()
+  external double advance;
+
+  @ffi.Float()
+  external double x_offset;
+
+  @ffi.Float()
+  external double y_offset;
+}
+
+final class MglLayoutViewC extends ffi.Struct {
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+
+  external ffi.Pointer<MglLineC> lines;
+
+  @ffi.UintPtr()
+  external int lines_len;
+
+  external ffi.Pointer<MglRunC> runs;
+
+  @ffi.UintPtr()
+  external int runs_len;
+
+  external ffi.Pointer<MglGlyphC> glyphs;
+
+  @ffi.UintPtr()
+  external int glyphs_len;
+}
+
+final class MglHitTestC extends ffi.Struct {
+  @ffi.Uint32()
+  external int byte_offset;
+
+  @ffi.Uint32()
+  external int line_index;
+
+  /// `0 = Upstream`, `1 = Downstream`.
+  @ffi.Uint8()
+  external int affinity;
+}
+
+final class MglRectC extends ffi.Struct {
+  @ffi.Float()
+  external double x;
+
+  @ffi.Float()
+  external double y;
+
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+}
+
+final class MglRangeC extends ffi.Struct {
+  @ffi.Uint32()
+  external int start;
+
+  @ffi.Uint32()
+  external int end;
+}
+
+final class MglOutlineViewC extends ffi.Struct {
+  @ffi.Bool()
+  external bool ok;
+
+  @ffi.Uint16()
+  external int units_per_em;
+
+  /// Verbs: `0=MoveTo(2)`, `1=LineTo(2)`, `2=QuadTo(4)`, `3=CurveTo(6)`, `4=Close(0)`.
+  external ffi.Pointer<ffi.Uint8> verbs;
+
+  @ffi.UintPtr()
+  external int verbs_len;
+
+  external ffi.Pointer<ffi.Float> coords;
+
+  @ffi.UintPtr()
+  external int coords_len;
 }
