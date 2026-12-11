@@ -1,3 +1,6 @@
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:material_ui/material_ui.dart';
 import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 
@@ -76,6 +79,7 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      scrollBehavior: const _MglScrollBehavior(),
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo),
       home: DefaultTabController(
         length: 4,
@@ -146,11 +150,11 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                 else
                   Expanded(
                     child: TabBarView(
+                      physics: const NeverScrollableScrollPhysics(),
                       children: [
                         // Tab 1: Dual-engine, multi-font, mixed fallback & WidgetSpan
                         _ShowcaseCard(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
+                          child: _HorizontalReaderView(
                             child: MglText.rich(
                               TextSpan(
                                 children: [
@@ -204,8 +208,7 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                         ),
                         // Tab 2: 1,500+ char horizontal reader
                         _ShowcaseCard(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
+                          child: _HorizontalReaderView(
                             child: MglText(
                               _longDocument,
                               writingMode: _mode,
@@ -276,6 +279,67 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MglScrollBehavior extends MaterialScrollBehavior {
+  const _MglScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.unknown,
+  };
+}
+
+class _HorizontalReaderView extends StatefulWidget {
+  const _HorizontalReaderView({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_HorizontalReaderView> createState() => _HorizontalReaderViewState();
+}
+
+class _HorizontalReaderViewState extends State<_HorizontalReaderView> {
+  final ScrollController _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is PointerScrollEvent && _controller.hasClients) {
+          final delta = event.scrollDelta.dx != 0
+              ? event.scrollDelta.dx
+              : event.scrollDelta.dy;
+          if (delta != 0) {
+            final target = (_controller.offset + delta).clamp(
+              0.0,
+              _controller.position.maxScrollExtent,
+            );
+            _controller.jumpTo(target);
+          }
+        }
+      },
+      child: Scrollbar(
+        controller: _controller,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
+          controller: _controller,
+          scrollDirection: Axis.horizontal,
+          child: widget.child,
         ),
       ),
     );

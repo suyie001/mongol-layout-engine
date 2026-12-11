@@ -238,8 +238,10 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
   Timer? _blinkTimer;
   bool _cursorVisible = true;
   bool _showToolbar = false;
+  Offset? _toolbarAnchorGlobal;
   Offset? _lastDoubleTapLocal;
   int? _dragAnchorOffset;
+  bool _longPressInEmptySpace = false;
   String _lastKnownText = '';
   MglSelectionOverlay? _overlay;
 
@@ -440,7 +442,60 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
       selection: sel,
       showHandles: hasRange,
       showToolbar: _showToolbar || hasRange,
+      anchorGlobalPosition: hasRange ? null : _toolbarAnchorGlobal,
     );
+  }
+
+  bool _isInTextContent(RenderVerticalEditable ro, Offset localPos) {
+    final result = ro.layoutResult;
+    if (result == null || widget.controller.text.isEmpty) {
+      return false;
+    }
+    for (final line in result.lines) {
+      if (localPos.dx >= line.x && localPos.dx <= line.x + line.width) {
+        return line.runs.isNotEmpty &&
+            localPos.dy >= 0 &&
+            localPos.dy <= line.height;
+      }
+    }
+    return false;
+  }
+
+  int _emptySpaceCaretOffset(RenderVerticalEditable ro, Offset localPos) {
+    final result = ro.layoutResult;
+    if (result == null || widget.controller.text.isEmpty) {
+      return 0;
+    }
+    for (final line in result.lines) {
+      if (localPos.dx >= line.x && localPos.dx <= line.x + line.width) {
+        return ro.getPositionForOffset(localPos).offset;
+      }
+    }
+    return widget.controller.text.length;
+  }
+
+  void _showContextMenuAt(Offset globalPosition) {
+    widget.focusNode.requestFocus();
+    _openInputConnection();
+    final ro = _renderEditable;
+    if (ro == null) return;
+    final localPos = ro.globalToLocal(globalPosition);
+    final sel = widget.controller.selection;
+    final hasRange = sel.isValid && !sel.isCollapsed;
+    if (!hasRange) {
+      final pos = _isInTextContent(ro, localPos)
+          ? ro.getPositionForOffset(localPos).offset
+          : _emptySpaceCaretOffset(ro, localPos);
+      widget.controller.selection = TextSelection.collapsed(offset: pos);
+    }
+    _showToolbar = true;
+    _toolbarAnchorGlobal = globalPosition;
+    if (widget.focusNode.hasFocus) {
+      _syncOverlay();
+    } else {
+      setState(() {});
+      _scheduleGeometryAndScrollSync();
+    }
   }
 
   void _handleStartDrag(Offset globalPos) {
@@ -706,99 +761,172 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
     return Focus(
       focusNode: widget.focusNode,
       onKeyEvent: _handleKeyEvent,
-      child: SingleChildScrollView(
-        controller: _scrollController,
-        scrollDirection: Axis.horizontal,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (d) {
-            widget.focusNode.requestFocus();
-            _openInputConnection();
-            final ro = _renderEditable;
-            if (ro == null) return;
-            final pos = ro.getPositionForOffset(ro.globalToLocal(d.globalPosition)).offset;
-            _showToolbar = false;
-            widget.controller.selection = TextSelection.collapsed(offset: pos);
-          },
-          onDoubleTapDown: (d) {
-            final ro = _renderEditable;
-            if (ro != null) {
-              _lastDoubleTapLocal = ro.globalToLocal(d.globalPosition);
-            }
-          },
-          onDoubleTap: () {
-            final ro = _renderEditable;
-            final local = _lastDoubleTapLocal;
-            if (ro == null || local == null) return;
-            widget.focusNode.requestFocus();
-            final pos = ro.getPositionForOffset(local).offset;
-            final word = ro.getWordBoundary(pos);
-            _showToolbar = true;
-            widget.controller.selection = TextSelection(
-              baseOffset: word.start,
-              extentOffset: word.end,
-            );
-          },
-          onLongPressStart: (d) {
-            final ro = _renderEditable;
-            if (ro == null) return;
-            widget.focusNode.requestFocus();
-            final pos = ro.getPositionForOffset(ro.globalToLocal(d.globalPosition)).offset;
-            final word = ro.getWordBoundary(pos);
-            _dragAnchorOffset = word.start;
-            _showToolbar = false;
-            widget.controller.selection = TextSelection(
-              baseOffset: word.start,
-              extentOffset: word.end,
-            );
-          },
-          onLongPressMoveUpdate: (d) {
-            final ro = _renderEditable;
-            final anchor = _dragAnchorOffset;
-            if (ro == null || anchor == null) return;
-            final pos = ro.getPositionForOffset(ro.globalToLocal(d.globalPosition)).offset;
-            widget.controller.selection = TextSelection(
-              baseOffset: anchor,
-              extentOffset: pos,
-            );
-          },
-          onLongPressEnd: (_) {
-            _dragAnchorOffset = null;
-            _showToolbar = true;
-            _syncOverlay();
-          },
-          child: Stack(
-            alignment: Alignment.topLeft,
-            children: [
-              if (showHint)
-                IgnorePointer(
-                  child: MglText(
-                    widget.hintText!,
-                    writingMode: WritingMode.verticalLr,
-                    lineHeightFactor: widget.lineHeightFactor,
-                    style:
-                        widget.hintStyle ??
-                        widget.style.copyWith(color: const Color(0xFF9CA3AF)),
+      child: LayoutBuilder(
+        builder: (context, viewportConstraints) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (d) {
+              widget.focusNode.requestFocus();
+              _openInputConnection();
+              final ro = _renderEditable;
+              if (ro == null) return;
+              final localPos = ro.globalToLocal(d.globalPosition);
+              final pos = _isInTextContent(ro, localPos)
+                  ? ro.getPositionForOffset(localPos).offset
+                  : _emptySpaceCaretOffset(ro, localPos);
+              _showToolbar = false;
+              _toolbarAnchorGlobal = null;
+              widget.controller.selection = TextSelection.collapsed(
+                offset: pos,
+              );
+              _scheduleGeometryAndScrollSync();
+            },
+            onSecondaryTapUp: (d) {
+              _showContextMenuAt(d.globalPosition);
+            },
+            onDoubleTapDown: (d) {
+              final ro = _renderEditable;
+              if (ro != null) {
+                _lastDoubleTapLocal = ro.globalToLocal(d.globalPosition);
+              }
+            },
+            onDoubleTap: () {
+              final ro = _renderEditable;
+              final local = _lastDoubleTapLocal;
+              if (ro == null || local == null) return;
+              widget.focusNode.requestFocus();
+              _openInputConnection();
+              if (!_isInTextContent(ro, local)) {
+                _showToolbar = true;
+                _toolbarAnchorGlobal = ro.localToGlobal(local);
+                widget.controller.selection = TextSelection.collapsed(
+                  offset: widget.controller.text.length,
+                );
+                _scheduleGeometryAndScrollSync();
+                return;
+              }
+              final pos = ro.getPositionForOffset(local).offset;
+              final word = ro.getWordBoundary(pos);
+              _showToolbar = true;
+              _toolbarAnchorGlobal = null;
+              widget.controller.selection = TextSelection(
+                baseOffset: word.start,
+                extentOffset: word.end,
+              );
+              _scheduleGeometryAndScrollSync();
+            },
+            onLongPressStart: (d) {
+              final ro = _renderEditable;
+              if (ro == null) return;
+              widget.focusNode.requestFocus();
+              _openInputConnection();
+              final localPos = ro.globalToLocal(d.globalPosition);
+              if (!_isInTextContent(ro, localPos)) {
+                _longPressInEmptySpace = true;
+                _dragAnchorOffset = null;
+                _showToolbar = true;
+                _toolbarAnchorGlobal = d.globalPosition;
+                widget.controller.selection = TextSelection.collapsed(
+                  offset: _emptySpaceCaretOffset(ro, localPos),
+                );
+                if (widget.focusNode.hasFocus) {
+                  _syncOverlay();
+                } else {
+                  setState(() {});
+                  _scheduleGeometryAndScrollSync();
+                }
+                return;
+              }
+              _longPressInEmptySpace = false;
+              final pos = ro.getPositionForOffset(localPos).offset;
+              final word = ro.getWordBoundary(pos);
+              _dragAnchorOffset = word.start;
+              _showToolbar = false;
+              _toolbarAnchorGlobal = null;
+              widget.controller.selection = TextSelection(
+                baseOffset: word.start,
+                extentOffset: word.end,
+              );
+            },
+            onLongPressMoveUpdate: (d) {
+              if (_longPressInEmptySpace) return;
+              final ro = _renderEditable;
+              final anchor = _dragAnchorOffset;
+              if (ro == null || anchor == null) return;
+              final pos = ro
+                  .getPositionForOffset(ro.globalToLocal(d.globalPosition))
+                  .offset;
+              widget.controller.selection = TextSelection(
+                baseOffset: anchor,
+                extentOffset: pos,
+              );
+            },
+            onLongPressEnd: (d) {
+              _dragAnchorOffset = null;
+              if (_longPressInEmptySpace) {
+                _longPressInEmptySpace = false;
+                _toolbarAnchorGlobal = d.globalPosition;
+              }
+              _showToolbar = true;
+              if (widget.focusNode.hasFocus) {
+                _syncOverlay();
+              } else {
+                setState(() {});
+                _scheduleGeometryAndScrollSync();
+              }
+            },
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: viewportConstraints.hasBoundedWidth
+                      ? viewportConstraints.maxWidth
+                      : 0.0,
+                  minHeight: viewportConstraints.hasBoundedHeight
+                      ? viewportConstraints.maxHeight
+                      : 0.0,
+                ),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: Stack(
+                    alignment: Alignment.topLeft,
+                    children: [
+                      if (showHint)
+                        IgnorePointer(
+                          child: MglText(
+                            widget.hintText!,
+                            writingMode: WritingMode.verticalLr,
+                            lineHeightFactor: widget.lineHeightFactor,
+                            style:
+                                widget.hintStyle ??
+                                widget.style.copyWith(
+                                  color: const Color(0xFF9CA3AF),
+                                ),
+                          ),
+                        ),
+                      MglVerticalEditableLeaf(
+                        key: _renderKey,
+                        value: val,
+                        style: widget.style,
+                        lineHeightFactor: widget.lineHeightFactor,
+                        cursorColor: widget.cursorColor,
+                        cursorThickness: widget.cursorThickness,
+                        showCursor:
+                            widget.focusNode.hasFocus &&
+                            !widget.readOnly &&
+                            _cursorVisible,
+                        selectionColor: widget.selectionColor,
+                        composingUnderlineColor: widget.composingUnderlineColor,
+                        readOnly: widget.readOnly,
+                      ),
+                    ],
                   ),
                 ),
-              MglVerticalEditableLeaf(
-                key: _renderKey,
-                value: val,
-                style: widget.style,
-                lineHeightFactor: widget.lineHeightFactor,
-                cursorColor: widget.cursorColor,
-                cursorThickness: widget.cursorThickness,
-                showCursor:
-                    widget.focusNode.hasFocus &&
-                    !widget.readOnly &&
-                    _cursorVisible,
-                selectionColor: widget.selectionColor,
-                composingUnderlineColor: widget.composingUnderlineColor,
-                readOnly: widget.readOnly,
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }

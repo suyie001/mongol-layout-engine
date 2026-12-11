@@ -188,76 +188,108 @@ class _MglSelectableTextState extends State<MglSelectableText> {
           _overlay?.hide();
         }
       },
-      child: SingleChildScrollView(
-        controller: _scrollController,
-        scrollDirection: Axis.horizontal,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (_) {
-            _effectiveFocusNode.requestFocus();
-            _setSelection(
-              const TextSelection.collapsed(offset: 0),
-              showOverlay: false,
-            );
-          },
-          onDoubleTapDown: (d) {
-            final ro = _renderEditable;
-            if (ro != null) {
-              _lastDoubleTapLocal = ro.globalToLocal(d.globalPosition);
-            }
-          },
-          onDoubleTap: () {
-            final ro = _renderEditable;
-            final local = _lastDoubleTapLocal;
-            if (ro == null || local == null) return;
-            _effectiveFocusNode.requestFocus();
-            final pos = ro.getPositionForOffset(local).offset;
-            final word = ro.getWordBoundary(pos);
-            _setSelection(
-              TextSelection(baseOffset: word.start, extentOffset: word.end),
-            );
-          },
-          onLongPressStart: (d) {
-            final ro = _renderEditable;
-            if (ro == null) return;
-            _effectiveFocusNode.requestFocus();
-            final pos = ro.getPositionForOffset(ro.globalToLocal(d.globalPosition)).offset;
-            final word = ro.getWordBoundary(pos);
-            _dragAnchorOffset = word.start;
-            _setSelection(
-              TextSelection(baseOffset: word.start, extentOffset: word.end),
-              showOverlay: false,
-            );
-          },
-          onLongPressMoveUpdate: (d) {
-            final ro = _renderEditable;
-            final anchor = _dragAnchorOffset;
-            if (ro == null || anchor == null) return;
-            final pos = ro.getPositionForOffset(ro.globalToLocal(d.globalPosition)).offset;
-            _setSelection(
-              TextSelection(baseOffset: anchor, extentOffset: pos),
-              showOverlay: false,
-            );
-          },
-          onLongPressEnd: (_) {
-            _dragAnchorOffset = null;
-            if (!_value.selection.isCollapsed) {
-              _setSelection(_value.selection);
-            }
-          },
-          child: MglVerticalEditableLeaf(
-            key: _renderKey,
-            value: _value,
-            style: effectiveStyle,
-            lineHeightFactor: widget.lineHeightFactor,
-            cursorColor: const Color(0x00000000),
-            cursorThickness: 2.0,
-            showCursor: false,
-            selectionColor: widget.selectionColor,
-            composingUnderlineColor: const Color(0x00000000),
-            readOnly: true,
-          ),
-        ),
+      child: LayoutBuilder(
+        builder: (context, viewportConstraints) {
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (_) {
+              _effectiveFocusNode.requestFocus();
+              _setSelection(
+                const TextSelection.collapsed(offset: 0),
+                showOverlay: false,
+              );
+            },
+            onSecondaryTapUp: (d) {
+              _effectiveFocusNode.requestFocus();
+              _ensureOverlay()?.update(
+                selection: _value.selection,
+                showHandles: !_value.selection.isCollapsed,
+                showToolbar: true,
+                anchorGlobalPosition: _value.selection.isCollapsed
+                    ? d.globalPosition
+                    : null,
+              );
+            },
+            onDoubleTapDown: (d) {
+              final ro = _renderEditable;
+              if (ro != null) {
+                _lastDoubleTapLocal = ro.globalToLocal(d.globalPosition);
+              }
+            },
+            onDoubleTap: () {
+              final ro = _renderEditable;
+              final local = _lastDoubleTapLocal;
+              if (ro == null || local == null) return;
+              _effectiveFocusNode.requestFocus();
+              final pos = ro.getPositionForOffset(local).offset;
+              final word = ro.getWordBoundary(pos);
+              _setSelection(
+                TextSelection(baseOffset: word.start, extentOffset: word.end),
+              );
+            },
+            onLongPressStart: (d) {
+              final ro = _renderEditable;
+              if (ro == null) return;
+              _effectiveFocusNode.requestFocus();
+              final pos = ro
+                  .getPositionForOffset(ro.globalToLocal(d.globalPosition))
+                  .offset;
+              final word = ro.getWordBoundary(pos);
+              _dragAnchorOffset = word.start;
+              _setSelection(
+                TextSelection(baseOffset: word.start, extentOffset: word.end),
+                showOverlay: false,
+              );
+            },
+            onLongPressMoveUpdate: (d) {
+              final ro = _renderEditable;
+              final anchor = _dragAnchorOffset;
+              if (ro == null || anchor == null) return;
+              final pos = ro
+                  .getPositionForOffset(ro.globalToLocal(d.globalPosition))
+                  .offset;
+              _setSelection(
+                TextSelection(baseOffset: anchor, extentOffset: pos),
+                showOverlay: false,
+              );
+            },
+            onLongPressEnd: (_) {
+              _dragAnchorOffset = null;
+              if (!_value.selection.isCollapsed) {
+                _setSelection(_value.selection);
+              }
+            },
+            child: SingleChildScrollView(
+              controller: _scrollController,
+              scrollDirection: Axis.horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: viewportConstraints.hasBoundedWidth
+                      ? viewportConstraints.maxWidth
+                      : 0.0,
+                  minHeight: viewportConstraints.hasBoundedHeight
+                      ? viewportConstraints.maxHeight
+                      : 0.0,
+                ),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: MglVerticalEditableLeaf(
+                    key: _renderKey,
+                    value: _value,
+                    style: effectiveStyle,
+                    lineHeightFactor: widget.lineHeightFactor,
+                    cursorColor: const Color(0x00000000),
+                    cursorThickness: 2.0,
+                    showCursor: false,
+                    selectionColor: widget.selectionColor,
+                    composingUnderlineColor: const Color(0x00000000),
+                    readOnly: true,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

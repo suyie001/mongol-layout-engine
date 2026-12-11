@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -284,6 +285,104 @@ void main() {
       for (var i = 0; i + 1 < boxes.length; i++) {
         expect(boxes[i + 1].left, greaterThan(boxes[i].left));
       }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Long-press and right-click in empty area of MglTextField open Paste menu and paste text',
+    (tester) async {
+      MglFontRegistry.registerBytes(
+        family: 'NotoSansMongolian',
+        bytes: File(_fontPath).readAsBytesSync(),
+        isDefault: true,
+      );
+
+      // Mock platform clipboard so Paste reads deterministic Mongolian text.
+      const pastedSample = 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ';
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.getData') {
+            return <String, dynamic>{'text': pastedSample};
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
+
+      final controller = MglTextEditingController(text: '');
+      final focusNode = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        focusNode.dispose();
+      });
+
+      await tester.pumpWidget(
+        _wrapWithOverlay(
+          SizedBox(
+            width: 360,
+            height: 220,
+            child: MglTextField(
+              controller: controller,
+              focusNode: focusNode,
+              writingMode: WritingMode.verticalLr,
+              style: const TextStyle(
+                fontFamily: 'NotoSansMongolian',
+                fontSize: 20,
+                color: Color(0xFF000000),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Long-press far out in empty white space of an empty MglTextField.
+      await tester.longPressAt(const Offset(240, 110));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Paste'), findsOneWidget);
+      expect(find.text('Select All'), findsNothing);
+
+      // Tap Paste -> clipboard text is inserted.
+      await tester.tap(find.text('Paste'));
+      await tester.pump();
+      await tester.pump();
+      expect(controller.text, pastedSample);
+
+      // 2. Right-click in empty area to the right of existing text -> Paste & Select All appear.
+      await tester.tapAt(const Offset(260, 120), buttons: kSecondaryButton);
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Paste'), findsOneWidget);
+      expect(find.text('Select All'), findsOneWidget);
+      expect(controller.selection.isCollapsed, isTrue);
+
+      // 3. Long-press in empty area BELOW a short second column -> Paste appears, NO text selected!
+      controller.text = 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ\u{202F}ᠲᠦ\nᠠ';
+      await tester.pump();
+      final ro = tester.renderObject<RenderVerticalEditable>(
+        find.byType(MglVerticalEditableLeaf),
+      );
+      expect(ro.layoutResult!.lines.length, greaterThanOrEqualTo(2));
+      final shortCol = ro.layoutResult!.lines[1];
+      final belowShortColGlobal = ro.localToGlobal(
+        Offset(shortCol.centerBaselineX, shortCol.height + 40),
+      );
+      await tester.longPressAt(belowShortColGlobal);
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.selection.isCollapsed, isTrue);
+      expect(find.text('Paste'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

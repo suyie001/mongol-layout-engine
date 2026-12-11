@@ -34,6 +34,7 @@ final class MglSelectionOverlay {
   TextSelection _selection = const TextSelection.collapsed(offset: 0);
   bool _showHandles = false;
   bool _showToolbar = false;
+  Offset? _anchorGlobalPosition;
 
   bool get isVisible => _entry != null;
 
@@ -41,10 +42,12 @@ final class MglSelectionOverlay {
     required TextSelection selection,
     required bool showHandles,
     required bool showToolbar,
+    Offset? anchorGlobalPosition,
   }) {
     _selection = selection;
     _showHandles = showHandles && selection.isValid && !selection.isCollapsed;
     _showToolbar = showToolbar;
+    _anchorGlobalPosition = anchorGlobalPosition;
 
     if (!_showHandles && !_showToolbar) {
       hide();
@@ -151,35 +154,45 @@ final class MglSelectionOverlay {
 
     // 2. Left/right-anchored toolbar never overlapping vertical columns.
     if (_showToolbar) {
+      final hasText = renderEditable.value.text.isNotEmpty;
       final items = <_MenuAction>[
         if (onCut != null && !_selection.isCollapsed)
           _MenuAction('Cut', onCut!),
         if (onCopy != null && !_selection.isCollapsed)
           _MenuAction('Copy', onCopy!),
         if (onPaste != null) _MenuAction('Paste', onPaste!),
-        if (onSelectAll != null) _MenuAction('Select All', onSelectAll!),
+        if (onSelectAll != null && hasText)
+          _MenuAction('Select All', onSelectAll!),
       ];
       if (items.isNotEmpty) {
         final estimatedHeight = items.length * 36.0 + 12.0;
         const estimatedWidth = 96.0;
         const gap = 12.0;
 
+        final anchorRect = _anchorGlobalPosition != null && _selection.isCollapsed
+            ? Rect.fromCenter(
+                center: _anchorGlobalPosition!,
+                width: 8,
+                height: 8,
+              )
+            : union;
+
         final canPlaceRight =
-            union.right + gap + estimatedWidth <= overlaySize.width - 8.0;
-        final canPlaceLeft = union.left - gap - estimatedWidth >= 8.0;
+            anchorRect.right + gap + estimatedWidth <= overlaySize.width - 8.0;
+        final canPlaceLeft = anchorRect.left - gap - estimatedWidth >= 8.0;
 
         final double left;
         if (canPlaceRight) {
-          left = union.right + gap;
+          left = anchorRect.right + gap;
         } else if (canPlaceLeft) {
-          left = union.left - gap - estimatedWidth;
+          left = anchorRect.left - gap - estimatedWidth;
         } else {
           left = (overlaySize.width - estimatedWidth - 8.0)
               .clamp(8.0, math.max(8.0, overlaySize.width - estimatedWidth))
               .toDouble();
         }
 
-        final top = union.center.dy - estimatedHeight * 0.5;
+        final top = anchorRect.center.dy - estimatedHeight * 0.5;
         final clampedTop = top
             .clamp(
               8.0,
