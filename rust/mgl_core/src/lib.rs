@@ -1,6 +1,41 @@
 pub mod font_registry;
+pub mod layout;
+pub mod line_breaker;
+pub mod outline;
+pub mod segmenter;
+pub mod shaper;
 
 /// Semantic version of the `mgl_core` layout engine.
 pub const MGL_CORE_VERSION: &str = "0.1.0";
 
 pub use font_registry::{FontError, FontRecord, FontRegistry};
+pub use layout::{Affinity, HitTestResult, VerticalLayout};
+pub use line_breaker::{
+    ExternalMetrics, LayoutConfig, PositionedGlyph, PositionedRun, PositionedRunKind, Rect, Size,
+    VerticalLineBreaker, VerticalLineMetrics,
+};
+pub use outline::{GlyphOutline, OutlineBounds, OutlineCommand, OutlineError, extract_outline};
+pub use segmenter::{
+    InlineObject, RunOrientation, ScriptKind, TextRun, TextRunKind, TextSpanInput, segment,
+    segment_plain_text,
+};
+pub use shaper::{FallbackRun, ShapedGlyph, ShapedItem, ShapedParagraph, ShapedRun, shape_runs};
+
+/// Convenience helper performing end-to-end plain-text segmentation, shaping, and TB-LR layout.
+pub fn layout_text(
+    text: &str,
+    font_size: f32,
+    max_height: f32,
+    registry: &FontRegistry,
+    external: &ExternalMetrics,
+) -> (ShapedParagraph, VerticalLayout) {
+    let (spans, runs) = segment_plain_text(text, font_size);
+    let shaped = shape_runs(text, &spans, &runs, registry);
+    let config = LayoutConfig {
+        max_height,
+        default_font_size: font_size,
+        ..LayoutConfig::default()
+    };
+    let layout = VerticalLineBreaker::layout(text, &shaped, external, &config);
+    (shaped, layout)
+}

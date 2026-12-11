@@ -1,0 +1,442 @@
+use std::ops::Range;
+
+use harfrust::{Buffer, Direction, Script, ShapeOptions, ShaperFont, Tag, shape};
+
+use crate::font_registry::{FontRecord, FontRegistry};
+use crate::segmenter::{InlineObject, RunOrientation, ScriptKind, TextRun, TextRunKind, TextSpanInput};
+
+/// A single shaped glyph produced by `harfrust`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapedGlyph {
+    pub glyph_id: u32,
+    /// Start UTF-8 byte offset in the full source string.
+    pub cluster_start: usize,
+    /// End UTF-8 byte offset in the full source string.
+    pub cluster_end: usize,
+    /// Primary advance along the run axis in logical pixels (along `+Y` for rotated runs).
+    pub x_advance: f32,
+    pub y_advance: f32,
+    pub x_offset: f32,
+    pub y_offset: f32,
+    pub unsafe_to_break: bool,
+}
+
+/// A shaped run backed by a concrete OpenType font in [`FontRegistry`] with zero `.notdef` glyphs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapedRun {
+    pub byte_range: Range<usize>,
+    pub span_index: usize,
+    pub font_id: u32,
+    pub font_size: f32,
+    pub line_height_factor: f32,
+    pub units_per_em: u16,
+    /// Scaled ascender in logical pixels (positive).
+    pub ascent: f32,
+    /// Scaled descender in logical pixels (negative).
+    pub descent: f32,
+    pub orientation: RunOrientation,
+    pub glyphs: Vec<ShapedGlyph>,
+}
+
+/// A run that could not be shaped by any registered font (or is upright CJK/Emoji),
+/// delegated to Flutter's system `ui.Paragraph` fallback renderer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FallbackRun {
+    pub id: u32,
+    pub byte_range: Range<usize>,
+    pub span_index: usize,
+    pub font_size: f32,
+    pub line_height_factor: f32,
+    pub orientation: RunOrientation,
+}
+
+/// Tagged output item produced by [`shape_runs`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShapedItem {
+    Glyphs(ShapedRun),
+    Fallback(FallbackRun),
+    HardBreak {
+        byte_range: Range<usize>,
+        span_index: usize,
+    },
+    InlineObject {
+        byte_range: Range<usize>,
+        span_index: usize,
+        object: InlineObject,
+    },
+}
+
+/// Full shaping output for a paragraph, preserving order and collecting all [`FallbackRun`]s.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ShapedParagraph {
+    pub items: Vec<ShapedItem>,
+    pub fallback_runs: Vec<FallbackRun>,
+}
+
+/// Shapes segmented [`TextRun`]s via `harfrust`, applying Tier 1 -> Tier 2 font lookup
+/// and splitting any `.notdef` (`glyph_id == 0`) clusters out as Tier 3 [`FallbackRun`]s.
+///
+/// Post-condition: No [`ShapedRun`] in the returned [`ShapedParagraph`] contains `glyph_id == 0`.
+pub fn shape_runs(
+    text: &str,
+    spans: &[TextSpanInput],
+    runs: &[TextRun],
+    registry: &FontRegistry,
+) -> ShapedParagraph {
+    let mut out = ShapedParagraph::default();
+    let mut next_fallback_id = 1u32;
+    let mut scratch_buffer = Buffer::new();
+
+    for run in runs {
+        let span = &spans[run.span_index];
+        match run.kind {
+            TextRunKind::HardBreak => {
+                out.items.push(ShapedItem::HardBreak {
+                    byte_range: run.byte_range.clone(),
+                    span_index: run.span_index,
+                });
+            }
+            TextRunKind::InlineObject(object) => {
+                out.items.push(ShapedItem::InlineObject {
+                    byte_range: run.byte_range.clone(),
+                    span_index: run.span_index,
+                    object,
+                });
+            }
+            TextRunKind::UprightFallback => {
+                push_fallback(
+                    &mut out,
+                    &mut next_fallback_id,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    RunOrientation::Upright,
+                );
+            }
+            TextRunKind::Shaped(script) => {
+                let tier1_id = span
+                    .font_id
+                    .filter(|id| registry.get(*id).is_some())
+                    .or_else(|| {
+                        registry.resolve(span.font_family.as_deref(), span.weight, span.italic)
+                    });
+
+                let Some(primary_id) = tier1_id else {
+                    push_rotated_fallback_split_ws(
+                        text,
+                        run.byte_range.clone(),
+                        run.span_index,
+                        span,
+                        &mut out,
+                        &mut next_fallback_id,
+                    );
+                    continue;
+                };
+
+                // Build candidate chain: Tier 1 first, then Tier 2 fallback chain (deduped).
+                let mut candidates = Vec::with_capacity(1 + registry.fallback_chain().len());
+                candidates.push(primary_id);
+                for &fb_id in registry.fallback_chain() {
+                    if fb_id != primary_id && !candidates.contains(&fb_id) {
+                        candidates.push(fb_id);
+                    }
+                }
+
+                shape_with_fallback_chain(
+                    text,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    script,
+                    &candidates,
+                    registry,
+                    &mut scratch_buffer,
+                    &mut out,
+                    &mut next_fallback_id,
+                );
+            }
+        }
+    }
+
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape_with_fallback_chain(
+    text: &str,
+    range: Range<usize>,
+    span_index: usize,
+    span: &TextSpanInput,
+    script: ScriptKind,
+    candidates: &[u32],
+    registry: &FontRegistry,
+    buffer: &mut Buffer,
+    out: &mut ShapedParagraph,
+    next_fallback_id: &mut u32,
+) {
+    if range.is_empty() {
+        return;
+    }
+    let Some((&font_id, rest_candidates)) = candidates.split_first() else {
+        push_rotated_fallback_split_ws(text, range, span_index, span, out, next_fallback_id);
+        return;
+    };
+    let Some(record) = registry.get(font_id) else {
+        shape_with_fallback_chain(
+            text,
+            range,
+            span_index,
+            span,
+            script,
+            rest_candidates,
+            registry,
+            buffer,
+            out,
+            next_fallback_id,
+        );
+        return;
+    };
+
+    let subtext = &text[range.clone()];
+    let Some(clusters) = shape_cluster_groups(subtext, range.start, record, span, script, buffer)
+    else {
+        shape_with_fallback_chain(
+            text,
+            range,
+            span_index,
+            span,
+            script,
+            rest_candidates,
+            registry,
+            buffer,
+            out,
+            next_fallback_id,
+        );
+        return;
+    };
+
+    // Fast path: no `.notdef` glyphs at all.
+    if clusters.iter().all(|c| !c.has_notdef) {
+        let glyphs: Vec<ShapedGlyph> = clusters.into_iter().flat_map(|c| c.glyphs).collect();
+        out.items.push(ShapedItem::Glyphs(build_shaped_run(
+            range,
+            span_index,
+            record,
+            span,
+            glyphs,
+        )));
+        return;
+    }
+
+    // Partition into contiguous valid vs `.notdef` cluster spans.
+    let mut i = 0;
+    while i < clusters.len() {
+        let missing = clusters[i].has_notdef;
+        let group_start_byte = clusters[i].byte_start;
+        let mut group_end_byte = clusters[i].byte_end;
+        let mut j = i + 1;
+        while j < clusters.len() && clusters[j].has_notdef == missing {
+            group_end_byte = clusters[j].byte_end;
+            j += 1;
+        }
+
+        if !missing {
+            let glyphs: Vec<ShapedGlyph> = clusters[i..j]
+                .iter()
+                .flat_map(|c| c.glyphs.iter().cloned())
+                .collect();
+            out.items.push(ShapedItem::Glyphs(build_shaped_run(
+                group_start_byte..group_end_byte,
+                span_index,
+                record,
+                span,
+                glyphs,
+            )));
+        } else {
+            shape_with_fallback_chain(
+                text,
+                group_start_byte..group_end_byte,
+                span_index,
+                span,
+                script,
+                rest_candidates,
+                registry,
+                buffer,
+                out,
+                next_fallback_id,
+            );
+        }
+
+        i = j;
+    }
+}
+
+struct ClusterGroup {
+    byte_start: usize,
+    byte_end: usize,
+    has_notdef: bool,
+    glyphs: Vec<ShapedGlyph>,
+}
+
+fn shape_cluster_groups(
+    subtext: &str,
+    global_base: usize,
+    record: &FontRecord,
+    span: &TextSpanInput,
+    script: ScriptKind,
+    buffer: &mut Buffer,
+) -> Option<Vec<ClusterGroup>> {
+    buffer.clear();
+    buffer.push_str(subtext);
+    buffer.set_direction(Direction::LeftToRight);
+    let tag = match script {
+        ScriptKind::Mongolian => Tag::new(b"Mong"),
+        ScriptKind::Latin => Tag::new(b"Latn"),
+    };
+    buffer.set_script(Script::from_iso15924_tag(tag));
+
+    let shaper_font = ShaperFont::new(&record.harfrust_font);
+    if shape(&shaper_font, buffer, ShapeOptions::default()).is_err() {
+        return None;
+    }
+
+    let infos = buffer.glyph_infos();
+    let positions = buffer.glyph_positions();
+    if infos.is_empty() {
+        return None;
+    }
+
+    let scale = span.font_size / f32::from(record.units_per_em.max(1));
+
+    // Group glyphs sharing the same cluster value; compute monotonic byte boundaries.
+    let mut groups: Vec<ClusterGroup> = Vec::new();
+    let mut idx = 0;
+    while idx < infos.len() {
+        let raw_cluster = infos[idx].cluster as usize;
+        let mut end_idx = idx + 1;
+        while end_idx < infos.len() && infos[end_idx].cluster as usize == raw_cluster {
+            end_idx += 1;
+        }
+        groups.push(ClusterGroup {
+            byte_start: global_base + raw_cluster.min(subtext.len()),
+            byte_end: global_base + subtext.len(),
+            has_notdef: false,
+            glyphs: Vec::with_capacity(end_idx - idx),
+        });
+        idx = end_idx;
+    }
+
+    // Ensure first group covers from `global_base` and consecutive groups touch without gaps.
+    if let Some(first) = groups.first_mut() {
+        first.byte_start = global_base;
+    }
+    for g_idx in 0..groups.len() {
+        let next_start = if g_idx + 1 < groups.len() {
+            groups[g_idx + 1].byte_start.max(groups[g_idx].byte_start)
+        } else {
+            global_base + subtext.len()
+        };
+        groups[g_idx].byte_end = next_start;
+    }
+
+    // Populate ShapedGlyph entries for each group.
+    let mut raw_idx = 0;
+    for group in &mut groups {
+        let raw_cluster = infos[raw_idx].cluster;
+        while raw_idx < infos.len() && infos[raw_idx].cluster == raw_cluster {
+            let info = &infos[raw_idx];
+            let pos = &positions[raw_idx];
+            if info.glyph_id == 0 {
+                group.has_notdef = true;
+            }
+            group.glyphs.push(ShapedGlyph {
+                glyph_id: info.glyph_id,
+                cluster_start: group.byte_start,
+                cluster_end: group.byte_end,
+                x_advance: (pos.x_advance as f32) * scale,
+                y_advance: (pos.y_advance as f32) * scale,
+                x_offset: (pos.x_offset as f32) * scale,
+                y_offset: (pos.y_offset as f32) * scale,
+                unsafe_to_break: info.unsafe_to_break(),
+            });
+            raw_idx += 1;
+        }
+    }
+
+    Some(groups)
+}
+
+fn build_shaped_run(
+    byte_range: Range<usize>,
+    span_index: usize,
+    record: &FontRecord,
+    span: &TextSpanInput,
+    glyphs: Vec<ShapedGlyph>,
+) -> ShapedRun {
+    let scale = span.font_size / f32::from(record.units_per_em.max(1));
+    ShapedRun {
+        byte_range,
+        span_index,
+        font_id: record.id,
+        font_size: span.font_size,
+        line_height_factor: span.line_height_factor,
+        units_per_em: record.units_per_em,
+        ascent: record.ascent * scale,
+        descent: record.descent * scale,
+        orientation: RunOrientation::Rotated,
+        glyphs,
+    }
+}
+
+fn push_fallback(
+    out: &mut ShapedParagraph,
+    next_fallback_id: &mut u32,
+    byte_range: Range<usize>,
+    span_index: usize,
+    span: &TextSpanInput,
+    orientation: RunOrientation,
+) {
+    let fb = FallbackRun {
+        id: *next_fallback_id,
+        byte_range,
+        span_index,
+        font_size: span.font_size,
+        line_height_factor: span.line_height_factor,
+        orientation,
+    };
+    *next_fallback_id += 1;
+    out.fallback_runs.push(fb.clone());
+    out.items.push(ShapedItem::Fallback(fb));
+}
+
+/// Splits rotated fallback slices along ASCII whitespace boundaries so multi-word
+/// fallback phrases (e.g., `"Flutter 2026"`) can wrap between words.
+fn push_rotated_fallback_split_ws(
+    text: &str,
+    range: Range<usize>,
+    span_index: usize,
+    span: &TextSpanInput,
+    out: &mut ShapedParagraph,
+    next_fallback_id: &mut u32,
+) {
+    let sub = &text[range.clone()];
+    let base = range.start;
+    let mut start = 0usize;
+    let bytes = sub.as_bytes();
+    while start < bytes.len() {
+        let is_ws = bytes[start] == b' ' || bytes[start] == b'\t';
+        let mut end = start + 1;
+        while end < bytes.len() && (bytes[end] == b' ' || bytes[end] == b'\t') == is_ws {
+            end += 1;
+        }
+        push_fallback(
+            out,
+            next_fallback_id,
+            (base + start)..(base + end),
+            span_index,
+            span,
+            RunOrientation::Rotated,
+        );
+        start = end;
+    }
+}
