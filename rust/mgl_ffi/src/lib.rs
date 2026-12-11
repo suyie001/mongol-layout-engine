@@ -1,17 +1,23 @@
 use std::ffi::c_char;
 use std::ptr;
 use std::slice;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use mgl_core::{
     Affinity, ExternalMetrics, FontRegistry, InlineObject, LayoutConfig, OutlineCommand,
-    PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput, VerticalLayout, VerticalLineBreaker, extract_outline, segment, shape_runs,
+    ParagraphShapeCache, PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput,
+    VerticalLayout, VerticalLineBreaker, extract_outline, segment, shape_runs_cached,
 };
 
 static REGISTRY: OnceLock<RwLock<FontRegistry>> = OnceLock::new();
+static SHAPE_CACHE: OnceLock<Mutex<ParagraphShapeCache>> = OnceLock::new();
 
 fn registry() -> &'static RwLock<FontRegistry> {
     REGISTRY.get_or_init(|| RwLock::new(FontRegistry::new()))
+}
+
+fn shape_cache() -> &'static Mutex<ParagraphShapeCache> {
+    SHAPE_CACHE.get_or_init(|| Mutex::new(ParagraphShapeCache::default()))
 }
 
 #[repr(C)]
@@ -150,6 +156,10 @@ pub struct MglLayoutHandle {
     lines: Vec<MglLineC>,
     runs: Vec<MglRunC>,
     glyphs: Vec<MglGlyphC>,
+}
+
+pub struct MglRectListHandle {
+    rects: Vec<MglRectC>,
 }
 
 #[repr(C)]
@@ -357,6 +367,9 @@ pub extern "C" fn mgl_font_clear_all() {
     if let Ok(mut guard) = registry().write() {
         guard.clear();
     }
+    if let Ok(mut cache) = shape_cache().lock() {
+        cache.clear();
+    }
 }
 
 /// Stage A: Segments and shapes UTF-8 text spans via `harfrust`, returning an opaque handle
@@ -434,7 +447,10 @@ pub unsafe extern "C" fn mgl_itemize_and_shape(
             return ptr::null_mut();
         };
         let runs = segment(&text, &rust_spans);
-        shape_runs(&text, &rust_spans, &runs, &guard)
+        let Ok(mut cache) = shape_cache().lock() else {
+            return ptr::null_mut();
+        };
+        shape_runs_cached(&text, &rust_spans, &runs, &guard, &mut cache).0
     };
 
     let fallbacks: Vec<MglFallbackRunC> = shaped
@@ -765,6 +781,77 @@ pub unsafe extern "C" fn mgl_layout_word_boundary(
     }
 }
 
+/// Computes non-overlapping vertical selection rectangles for `[start_byte, end_byte)`.
+///
+/// Must be freed with [`mgl_rect_list_free`].
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_selection_boxes(
+    handle: *const MglLayoutHandle,
+    start_byte: u32,
+    end_byte: u32,
+) -> *mut MglRectListHandle {
+    let rects = if handle.is_null() {
+        Vec::new()
+    } else {
+        let h = unsafe { &*handle };
+        h.layout
+            .selection_boxes(start_byte as usize, end_byte as usize)
+            .into_iter()
+            .map(|r| MglRectC {
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+            })
+            .collect()
+    };
+    Box::into_raw(Box::new(MglRectListHandle { rects }))
+}
+
+/// Returns the number of rectangles in `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_selection_boxes`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_rect_list_len(handle: *const MglRectListHandle) -> usize {
+    if handle.is_null() {
+        0
+    } else {
+        unsafe { (*handle).rects.len() }
+    }
+}
+
+/// Returns a pointer to the contiguous [`MglRectC`] array owned by `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_layout_selection_boxes`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_rect_list_ptr(handle: *const MglRectListHandle) -> *const MglRectC {
+    if handle.is_null() {
+        return ptr::null();
+    }
+    let rects = unsafe { &(*handle).rects };
+    if rects.is_empty() {
+        ptr::null()
+    } else {
+        rects.as_ptr()
+    }
+}
+
+/// Frees a [`MglRectListHandle`] returned by [`mgl_layout_selection_boxes`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer previously returned by [`mgl_layout_selection_boxes`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_rect_list_free(handle: *mut MglRectListHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
 /// Frees a [`MglLayoutHandle`] returned by [`mgl_layout_lines`].
 ///
 /// # Safety
@@ -1003,6 +1090,15 @@ mod tests {
 
         let caret = unsafe { mgl_layout_caret_rect(layout, 0) };
         assert!(caret.width > 0.0);
+
+        let sel_boxes = unsafe { mgl_layout_selection_boxes(layout, 0, text.len() as u32) };
+        let sel_len = unsafe { mgl_rect_list_len(sel_boxes) };
+        assert!(sel_len >= 2);
+        let sel_slice = unsafe { slice::from_raw_parts(mgl_rect_list_ptr(sel_boxes), sel_len) };
+        for pair in sel_slice.windows(2) {
+            assert!(pair[1].x > pair[0].x);
+        }
+        unsafe { mgl_rect_list_free(sel_boxes) };
 
         unsafe {
             mgl_layout_free(layout);

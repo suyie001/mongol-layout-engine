@@ -19,7 +19,10 @@ pub use segmenter::{
     InlineObject, RunOrientation, ScriptKind, TextRun, TextRunKind, TextSpanInput, segment,
     segment_plain_text,
 };
-pub use shaper::{FallbackRun, ShapedGlyph, ShapedItem, ShapedParagraph, ShapedRun, shape_runs};
+pub use shaper::{
+    FallbackRun, ParagraphShapeCache, ShapeCacheStats, ShapedGlyph, ShapedItem, ShapedParagraph,
+    ShapedRun, shape_runs, shape_runs_cached,
+};
 
 /// Convenience helper performing end-to-end plain-text segmentation, shaping, and TB-LR layout.
 pub fn layout_text(

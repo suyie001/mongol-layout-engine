@@ -90,6 +90,7 @@ impl FontRecord {
 #[derive(Debug, Default)]
 pub struct FontRegistry {
     next_id: u32,
+    generation: u64,
     fonts: BTreeMap<u32, FontRecord>,
     default_font_id: Option<u32>,
     fallback_chain: Vec<u32>,
@@ -100,10 +101,21 @@ impl FontRegistry {
     pub fn new() -> Self {
         Self {
             next_id: 1,
+            generation: 1,
             fonts: BTreeMap::new(),
             default_font_id: None,
             fallback_chain: Vec::new(),
         }
+    }
+
+    /// Monotonically increasing counter incremented on every registry mutation.
+    /// Used by [`ParagraphShapeCache`](crate::ParagraphShapeCache) to invalidate stale entries.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1).max(1);
     }
 
     /// Validates and registers raw OpenType font bytes at collection index 0,
@@ -178,6 +190,7 @@ impl FontRegistry {
         if is_default || self.default_font_id.is_none() {
             self.default_font_id = Some(id);
         }
+        self.bump_generation();
 
         Ok(id)
     }
@@ -197,6 +210,7 @@ impl FontRegistry {
     pub fn set_default(&mut self, font_id: u32) -> bool {
         if self.fonts.contains_key(&font_id) {
             self.default_font_id = Some(font_id);
+            self.bump_generation();
             true
         } else {
             false
@@ -217,6 +231,7 @@ impl FontRegistry {
             }
         }
         self.fallback_chain = deduped;
+        self.bump_generation();
     }
 
     /// Appends a registered font ID to the Tier 2 fallback chain if not already present.
@@ -226,6 +241,7 @@ impl FontRegistry {
         }
         if !self.fallback_chain.contains(&font_id) {
             self.fallback_chain.push(font_id);
+            self.bump_generation();
         }
         true
     }
@@ -243,6 +259,7 @@ impl FontRegistry {
             if self.default_font_id == Some(font_id) {
                 self.default_font_id = self.fonts.keys().next().copied();
             }
+            self.bump_generation();
         }
         removed
     }
@@ -314,6 +331,7 @@ impl FontRegistry {
         self.fonts.clear();
         self.default_font_id = None;
         self.fallback_chain.clear();
+        self.bump_generation();
     }
 }
 

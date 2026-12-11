@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
 use harfrust::{Buffer, Direction, Script, ShapeOptions, ShaperFont, Tag, shape};
@@ -71,6 +72,245 @@ pub enum ShapedItem {
 pub struct ShapedParagraph {
     pub items: Vec<ShapedItem>,
     pub fallback_runs: Vec<FallbackRun>,
+}
+
+/// Cache hit/miss counters returned by [`shape_runs_cached`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShapeCacheStats {
+    pub hits: usize,
+    pub misses: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ShapeCacheKey {
+    registry_generation: u64,
+    primary_font_id: u32,
+    script: ScriptKind,
+    font_size_bits: u32,
+    line_height_bits: u32,
+    text: String,
+}
+
+/// Bounded run/paragraph-level shaping cache avoiding full-document `harfrust`
+/// re-shaping on incremental edits. Automatically invalidated when
+/// [`FontRegistry::generation`] advances.
+#[derive(Debug)]
+pub struct ParagraphShapeCache {
+    max_entries: usize,
+    last_generation: u64,
+    entries: HashMap<ShapeCacheKey, Vec<ShapedItem>>,
+}
+
+impl Default for ParagraphShapeCache {
+    fn default() -> Self {
+        Self::new(512)
+    }
+}
+
+impl ParagraphShapeCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(16),
+            last_generation: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn ensure_generation(&mut self, generation: u64) {
+        if self.last_generation != generation {
+            self.entries.clear();
+            self.last_generation = generation;
+        }
+    }
+}
+
+/// Shapes segmented [`TextRun`]s using `cache` so unchanged paragraphs and runs
+/// skip `harfrust` shaping during live editing.
+pub fn shape_runs_cached(
+    text: &str,
+    spans: &[TextSpanInput],
+    runs: &[TextRun],
+    registry: &FontRegistry,
+    cache: &mut ParagraphShapeCache,
+) -> (ShapedParagraph, ShapeCacheStats) {
+    let generation = registry.generation();
+    cache.ensure_generation(generation);
+
+    let mut out = ShapedParagraph::default();
+    let mut stats = ShapeCacheStats::default();
+    let mut next_fallback_id = 1u32;
+    let mut scratch_buffer = Buffer::new();
+
+    for run in runs {
+        let span = &spans[run.span_index];
+        match run.kind {
+            TextRunKind::HardBreak => {
+                out.items.push(ShapedItem::HardBreak {
+                    byte_range: run.byte_range.clone(),
+                    span_index: run.span_index,
+                });
+            }
+            TextRunKind::InlineObject(object) => {
+                out.items.push(ShapedItem::InlineObject {
+                    byte_range: run.byte_range.clone(),
+                    span_index: run.span_index,
+                    object,
+                });
+            }
+            TextRunKind::UprightFallback => {
+                push_fallback(
+                    &mut out,
+                    &mut next_fallback_id,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    RunOrientation::Upright,
+                );
+            }
+            TextRunKind::Shaped(script) => {
+                let tier1_id = span
+                    .font_id
+                    .filter(|id| registry.get(*id).is_some())
+                    .or_else(|| {
+                        registry.resolve(span.font_family.as_deref(), span.weight, span.italic)
+                    });
+
+                let Some(primary_id) = tier1_id else {
+                    push_rotated_fallback_split_ws(
+                        text,
+                        run.byte_range.clone(),
+                        run.span_index,
+                        span,
+                        &mut out,
+                        &mut next_fallback_id,
+                    );
+                    continue;
+                };
+
+                let slice = &text[run.byte_range.clone()];
+                let key = ShapeCacheKey {
+                    registry_generation: generation,
+                    primary_font_id: primary_id,
+                    script,
+                    font_size_bits: span.font_size.to_bits(),
+                    line_height_bits: span.line_height_factor.to_bits(),
+                    text: slice.to_owned(),
+                };
+
+                if let Some(cached_items) = cache.entries.get(&key) {
+                    stats.hits += 1;
+                    rebase_cached_items(
+                        cached_items,
+                        run.byte_range.start,
+                        run.span_index,
+                        &mut out,
+                        &mut next_fallback_id,
+                    );
+                    continue;
+                }
+
+                stats.misses += 1;
+                let mut candidates = Vec::with_capacity(1 + registry.fallback_chain().len());
+                candidates.push(primary_id);
+                for &fb_id in registry.fallback_chain() {
+                    if fb_id != primary_id && !candidates.contains(&fb_id) {
+                        candidates.push(fb_id);
+                    }
+                }
+
+                let mut local_out = ShapedParagraph::default();
+                let mut local_fb_id = 1u32;
+                shape_with_fallback_chain(
+                    slice,
+                    0..slice.len(),
+                    0,
+                    span,
+                    script,
+                    &candidates,
+                    registry,
+                    &mut scratch_buffer,
+                    &mut local_out,
+                    &mut local_fb_id,
+                );
+
+                rebase_cached_items(
+                    &local_out.items,
+                    run.byte_range.start,
+                    run.span_index,
+                    &mut out,
+                    &mut next_fallback_id,
+                );
+
+                if cache.entries.len() >= cache.max_entries {
+                    cache.entries.clear();
+                }
+                cache.entries.insert(key, local_out.items);
+            }
+        }
+    }
+
+    (out, stats)
+}
+
+fn rebase_cached_items(
+    cached: &[ShapedItem],
+    base_offset: usize,
+    span_index: usize,
+    out: &mut ShapedParagraph,
+    next_fallback_id: &mut u32,
+) {
+    for item in cached {
+        match item {
+            ShapedItem::Glyphs(run) => {
+                let mut cloned = run.clone();
+                cloned.byte_range = (run.byte_range.start + base_offset)..(run.byte_range.end + base_offset);
+                cloned.span_index = span_index;
+                for g in &mut cloned.glyphs {
+                    g.cluster_start += base_offset;
+                    g.cluster_end += base_offset;
+                }
+                out.items.push(ShapedItem::Glyphs(cloned));
+            }
+            ShapedItem::Fallback(fb) => {
+                let rebased = FallbackRun {
+                    id: *next_fallback_id,
+                    byte_range: (fb.byte_range.start + base_offset)..(fb.byte_range.end + base_offset),
+                    span_index,
+                    font_size: fb.font_size,
+                    line_height_factor: fb.line_height_factor,
+                    orientation: fb.orientation,
+                };
+                *next_fallback_id += 1;
+                out.fallback_runs.push(rebased.clone());
+                out.items.push(ShapedItem::Fallback(rebased));
+            }
+            ShapedItem::HardBreak { byte_range, .. } => {
+                out.items.push(ShapedItem::HardBreak {
+                    byte_range: (byte_range.start + base_offset)..(byte_range.end + base_offset),
+                    span_index,
+                });
+            }
+            ShapedItem::InlineObject { byte_range, object, .. } => {
+                out.items.push(ShapedItem::InlineObject {
+                    byte_range: (byte_range.start + base_offset)..(byte_range.end + base_offset),
+                    span_index,
+                    object: *object,
+                });
+            }
+        }
+    }
 }
 
 /// Shapes segmented [`TextRun`]s via `harfrust`, applying Tier 1 -> Tier 2 font lookup

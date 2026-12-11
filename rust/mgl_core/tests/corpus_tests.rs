@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use mgl_core::{
-    ExternalMetrics, InlineObject, LayoutConfig, OutlineCommand, OutlineError, PositionedRunKind,
-    RunOrientation, ScriptKind, ShapedItem, TextRunKind, TextSpanInput, VerticalLineBreaker,
-    extract_outline, layout_text, segment, segment_plain_text, shape_runs,
+    ExternalMetrics, InlineObject, LayoutConfig, OutlineCommand, OutlineError, ParagraphShapeCache,
+    PositionedRunKind, RunOrientation, ScriptKind, ShapedItem, TextRunKind, TextSpanInput,
+    VerticalLineBreaker, extract_outline, layout_text, segment, segment_plain_text, shape_runs,
+    shape_runs_cached,
 };
 use mgl_core::FontRegistry;
 
@@ -624,4 +625,64 @@ fn corpus_5_performance_1500_chars_under_5ms_release() {
         best_ms < 50.0,
         "1500+ char mixed corpus took {best_ms:.3} ms in debug mode"
     );
+}
+
+#[test]
+fn corpus_m4_incremental_paragraph_cache_hits_and_exact_parity() {
+    let (mut registry, _) = setup_registry();
+    let mut paragraphs = Vec::new();
+    for i in 0..20 {
+        paragraphs.push(format!(
+            "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 传统段落 {i} ᠬᠦᠮᠦᠨ ᠪᠦᠷ ᠲᠥᠷᠥᠵᠦ ᠮᠡᠨᠳᠡᠯᠡᠬᠦ ᠡᠷᠬᠡ ᠴᠢᠯᠥᠭᠡ ᠲᠡᠢ᠂"
+        ));
+    }
+    let doc_v1 = paragraphs.join("\n");
+    let mut cache = ParagraphShapeCache::default();
+
+    // Cold pass fills cache.
+    let (spans1, runs1) = segment_plain_text(&doc_v1, 18.0);
+    let (shaped1, stats1) = shape_runs_cached(&doc_v1, &spans1, &runs1, &registry, &mut cache);
+    let uncached1 = shape_runs(&doc_v1, &spans1, &runs1, &registry);
+    assert_eq!(shaped1, uncached1);
+    assert!(stats1.misses >= 20);
+
+    // Edit 1 character inside paragraph 10 -> all other 19 paragraphs hit cache!
+    paragraphs[10].push('ᠠ');
+    let doc_v2 = paragraphs.join("\n");
+    let (spans2, runs2) = segment_plain_text(&doc_v2, 18.0);
+    let t0 = Instant::now();
+    let (shaped2, stats2) = shape_runs_cached(&doc_v2, &spans2, &runs2, &registry, &mut cache);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let uncached2 = shape_runs(&doc_v2, &spans2, &runs2, &registry);
+
+    assert_eq!(shaped2, uncached2);
+    assert!(
+        stats2.hits >= 19,
+        "expected >= 19 cached paragraph hits, got {stats2:?}"
+    );
+    assert_eq!(
+        stats2.misses, 1,
+        "expected exactly 1 cache miss for edited paragraph, got {stats2:?}"
+    );
+    eprintln!(
+        "[perf-incremental] {} chars (1-char edit) -> hits={}, misses={}, elapsed={:.3} ms",
+        doc_v2.chars().count(),
+        stats2.hits,
+        stats2.misses,
+        elapsed_ms
+    );
+
+    #[cfg(not(debug_assertions))]
+    assert!(
+        elapsed_ms < 1.5,
+        "incremental re-shape took {elapsed_ms:.3} ms (budget < 1.5 ms)"
+    );
+
+    // Mutating registry bumps generation and automatically invalidates cache.
+    let noto_bytes = load_noto_mongolian_bytes();
+    let _ = registry
+        .register("SecondFont".into(), 700, false, noto_bytes)
+        .unwrap();
+    let (_, stats3) = shape_runs_cached(&doc_v2, &spans2, &runs2, &registry, &mut cache);
+    assert!(stats3.misses >= 20);
 }

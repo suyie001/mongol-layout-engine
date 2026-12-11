@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../ffi/mgl_ffi_bindings.g.dart';
 import '../ffi/native_loader.dart';
 import '../fonts/mgl_font_registry.dart';
+import 'utf8_utf16_mapper.dart';
 
 /// Orientation of a laid-out run within a TB-LR vertical column.
 enum MglRunOrientation { rotated, upright }
@@ -116,6 +117,151 @@ final class MglLayoutResult {
   final List<TextStyle> spanStyles;
 }
 
+/// Retains a laid-out Rust `MglLayoutHandle` alongside its [result] and [mapper]
+/// for interactive queries (`hitTest`, `caretRect`, `selectionBoxes`, `wordBoundary`).
+///
+/// Call [dispose] when done (backed by a safety [Finalizer]).
+final class MglLayoutSession implements Finalizable {
+  MglLayoutSession._({
+    required this.result,
+    required this.mapper,
+    required Pointer<MglLayoutHandle> handle,
+  }) : _handle = handle {
+    _finalizer.attach(this, handle, detach: this);
+  }
+
+  static final Finalizer<Pointer<MglLayoutHandle>> _finalizer =
+      Finalizer<Pointer<MglLayoutHandle>>((ptr) {
+        if (ptr != nullptr && MglNativeLoader.isLoaded) {
+          MglNativeLoader.bindings.mgl_layout_free(ptr);
+        }
+      });
+
+  final MglLayoutResult result;
+  final Utf8Utf16Mapper mapper;
+  Pointer<MglLayoutHandle> _handle;
+  bool _disposed = false;
+
+  /// Maps a local paragraph coordinate to the nearest UTF-16 [TextPosition].
+  TextPosition hitTest(Offset localPosition) {
+    _ensureOpen();
+    final res = MglNativeLoader.bindings.mgl_layout_hit_test(
+      _handle,
+      localPosition.dx,
+      localPosition.dy,
+    );
+    return TextPosition(
+      offset: mapper.utf8ToUtf16(res.byte_offset),
+      affinity: res.affinity == 0
+          ? TextAffinity.upstream
+          : TextAffinity.downstream,
+    );
+  }
+
+  /// Returns the horizontal short-bar caret [Rect] for a UTF-16 [utf16Offset].
+  Rect caretRectForOffset(int utf16Offset) {
+    _ensureOpen();
+    final utf8Byte = mapper.utf16ToUtf8(utf16Offset);
+    final r = MglNativeLoader.bindings.mgl_layout_caret_rect(_handle, utf8Byte);
+    return Rect.fromLTWH(r.x, r.y, r.width, r.height);
+  }
+
+  /// Returns one vertical selection [Rect] per column covered by `[startUtf16, endUtf16)`.
+  List<Rect> selectionBoxesForRange(int startUtf16, int endUtf16) {
+    _ensureOpen();
+    final lo = mapper.utf16ToUtf8(startUtf16);
+    final hi = mapper.utf16ToUtf8(endUtf16);
+    if (lo == hi) {
+      return const <Rect>[];
+    }
+    final bindings = MglNativeLoader.bindings;
+    final listHandle = bindings.mgl_layout_selection_boxes(_handle, lo, hi);
+    if (listHandle == nullptr) {
+      return const <Rect>[];
+    }
+    try {
+      final count = bindings.mgl_rect_list_len(listHandle);
+      if (count == 0) {
+        return const <Rect>[];
+      }
+      final ptr = bindings.mgl_rect_list_ptr(listHandle);
+      if (ptr == nullptr) {
+        return const <Rect>[];
+      }
+      return List<Rect>.generate(count, (i) {
+        final r = ptr[i];
+        return Rect.fromLTWH(r.x, r.y, r.width, r.height);
+      }, growable: false);
+    } finally {
+      bindings.mgl_rect_list_free(listHandle);
+    }
+  }
+
+  /// Returns the Mongolian NNBSP-preserving word [TextRange] around [utf16Offset].
+  TextRange wordBoundaryAt(int utf16Offset) {
+    _ensureOpen();
+    final utf8Byte = mapper.utf16ToUtf8(utf16Offset);
+    final range = MglNativeLoader.bindings.mgl_layout_word_boundary(
+      _handle,
+      utf8Byte,
+    );
+    return TextRange(
+      start: mapper.utf8ToUtf16(range.start),
+      end: mapper.utf8ToUtf16(range.end),
+    );
+  }
+
+  /// Moves the caret vertically (`+1` down, `-1` up) along the text stream
+  /// while respecting multi-code-unit Emoji / Mongolian FVS clusters.
+  int moveCaretVertically(int utf16Offset, int delta) {
+    return mapper.moveClusterStep(utf16Offset, delta);
+  }
+
+  /// Moves the caret horizontally across TB-LR columns (`+1` right, `-1` left)
+  /// while preserving vertical Y alignment.
+  int moveCaretHorizontally(int utf16Offset, int columnDelta) {
+    if (result.lines.isEmpty || columnDelta == 0) {
+      return mapper.clampUtf16Boundary(utf16Offset);
+    }
+    final caret = caretRectForOffset(utf16Offset);
+    var curLine = 0;
+    var bestDx = double.infinity;
+    for (var i = 0; i < result.lines.length; i++) {
+      final d = (caret.left - result.lines[i].x).abs();
+      if (d < bestDx) {
+        bestDx = d;
+        curLine = i;
+      }
+    }
+    final targetIdx = (curLine + columnDelta).clamp(0, result.lines.length - 1);
+    if (targetIdx == curLine) {
+      final line = result.lines[curLine];
+      return mapper.utf8ToUtf16(
+        columnDelta < 0 ? line.byteStart : line.byteEnd,
+      );
+    }
+    final targetLine = result.lines[targetIdx];
+    return hitTest(Offset(targetLine.centerBaselineX, caret.top + 0.5)).offset;
+  }
+
+  void _ensureOpen() {
+    if (_disposed || _handle == nullptr) {
+      throw StateError('MglLayoutSession has already been disposed.');
+    }
+  }
+
+  /// Releases the underlying Rust layout handle.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _finalizer.detach(this);
+    if (_handle != nullptr) {
+      MglNativeLoader.bindings.mgl_layout_free(_handle);
+      _handle = nullptr;
+    }
+  }
+}
+
 /// Coordinates two-phase TB-LR vertical layout between Rust (`mgl_ffi`) and
 /// Flutter system font measurement (`ui.Paragraph`).
 final class VerticalLayoutCoordinator {
@@ -136,9 +282,35 @@ final class VerticalLayoutCoordinator {
     double lineHeightFactor = 1.2,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
+    final session = createSession(
+      textSpan: textSpan,
+      defaultStyle: defaultStyle,
+      maxHeight: maxHeight,
+      lineHeightFactor: lineHeightFactor,
+      widgetSpanSizes: widgetSpanSizes,
+    );
+    try {
+      return session.result;
+    } finally {
+      session.dispose();
+    }
+  }
+
+  /// Executes Stage A + Stage B and retains a queryable [MglLayoutSession].
+  ///
+  /// The caller must call `session.dispose()` when finished.
+  static MglLayoutSession createSession({
+    required InlineSpan textSpan,
+    required TextStyle defaultStyle,
+    required double maxHeight,
+    double lineHeightFactor = 1.2,
+    double caretThickness = 2.0,
+    List<Size> widgetSpanSizes = const <Size>[],
+  }) {
     final flat = _flattenInlineSpan(textSpan, defaultStyle, widgetSpanSizes);
     final utf8Bytes = flat.utf8Bytes;
     final flatSpans = flat.spans;
+    final mapper = Utf8Utf16Mapper(flat.plainText);
     final defaultFontSize = defaultStyle.fontSize ?? 16.0;
 
     final bindings = MglNativeLoader.bindings;
@@ -156,6 +328,7 @@ final class VerticalLayoutCoordinator {
 
     Pointer<MglShapedHandle> shapedHandle = nullptr;
     Pointer<MglLayoutHandle> layoutHandle = nullptr;
+    var transferOwnership = false;
 
     try {
       final textPtr = allocBytes(utf8Bytes);
@@ -266,7 +439,7 @@ final class VerticalLayoutCoordinator {
         maxHeight.isFinite ? maxHeight : double.infinity,
         defaultFontSize,
         lineHeightFactor,
-        2.0,
+        caretThickness,
       );
       if (layoutHandle == nullptr) {
         throw StateError('Rust mgl_layout_lines returned null.');
@@ -274,8 +447,7 @@ final class VerticalLayoutCoordinator {
 
       final view = bindings.mgl_layout_view(layoutHandle);
       final lines = _materializeLines(view, fallbackParagraphs);
-
-      return MglLayoutResult(
+      final result = MglLayoutResult(
         width: view.width,
         height: view.height,
         lines: lines,
@@ -283,8 +455,15 @@ final class VerticalLayoutCoordinator {
             ? <TextStyle>[defaultStyle]
             : flatSpans.map((s) => s.style).toList(growable: false),
       );
+
+      transferOwnership = true;
+      return MglLayoutSession._(
+        result: result,
+        mapper: mapper,
+        handle: layoutHandle,
+      );
     } finally {
-      if (layoutHandle != nullptr) {
+      if (!transferOwnership && layoutHandle != nullptr) {
         bindings.mgl_layout_free(layoutHandle);
       }
       if (shapedHandle != nullptr) {
@@ -399,8 +578,9 @@ final class _FlatSpan {
 }
 
 final class _FlattenedSpanResult {
-  const _FlattenedSpanResult(this.utf8Bytes, this.spans);
+  const _FlattenedSpanResult(this.plainText, this.utf8Bytes, this.spans);
 
+  final String plainText;
   final Uint8List utf8Bytes;
   final List<_FlatSpan> spans;
 }
@@ -410,6 +590,7 @@ _FlattenedSpanResult _flattenInlineSpan(
   TextStyle defaultStyle,
   List<Size> widgetSpanSizes,
 ) {
+  final plainBuffer = StringBuffer();
   final builder = BytesBuilder(copy: false);
   final spans = <_FlatSpan>[];
   var nextWidgetIndex = 0;
@@ -423,6 +604,7 @@ _FlattenedSpanResult _flattenInlineSpan(
       final text = span.text;
       if (text != null && text.isNotEmpty) {
         final start = builder.length;
+        plainBuffer.write(text);
         builder.add(utf8.encode(text));
         final end = builder.length;
         spans.add(
@@ -448,6 +630,7 @@ _FlattenedSpanResult _flattenInlineSpan(
           ? widgetSpanSizes[widgetIdx]
           : Size.zero;
       final start = builder.length;
+      plainBuffer.write('\uFFFC');
       builder.add(utf8.encode('\uFFFC'));
       final end = builder.length;
       spans.add(
@@ -464,7 +647,11 @@ _FlattenedSpanResult _flattenInlineSpan(
   }
 
   visit(root, defaultStyle);
-  return _FlattenedSpanResult(builder.takeBytes(), spans);
+  return _FlattenedSpanResult(
+    plainBuffer.toString(),
+    builder.takeBytes(),
+    spans,
+  );
 }
 
 final class _FallbackParagraphCache {

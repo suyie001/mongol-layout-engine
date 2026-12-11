@@ -1,92 +1,105 @@
-# mgl_ui
+# mongol_layout_engine
 
-A new Flutter FFI plugin project.
+传统蒙古文（TB-LR / `vertical-lr`）跨端排版与编辑引擎，采用 **Rust 核心排版引擎（`harfrust` + `skrifa` + 紧凑 C-ABI）+ Flutter 自绘与交互外壳** 混合架构，内置 **双引擎 `WritingMode` 自动分流**、**Dart Build Hooks（`hook/build.dart` / Native Assets）全自动增量构建**、**多蒙文字体动态注册** 与 **中蒙英 Emoji 缺字动态回退**。
 
-## Getting Started
+## 核心特性
 
-This project is a starting point for a Flutter
-[FFI plugin](https://flutter.dev/to/ffi-package),
-a specialized package that includes native code directly invoked with Dart FFI.
+- **原生 TB-LR 竖排引擎（绝不 `RotatedBox` 整体旋转）**：列内自上而下（`+Y`）、多列自左向右（`+X`），支持 `U+202F`（NNBSP）词干与格后缀绑定、`U+180E`（MVS）、`FVS1–FVS4`（`U+180B–U+180D` / `U+180F`）与 `U+180A`（Nirugu）零劈裂。
+- **双引擎 `WritingMode` 零开销分流**：
+  - `WritingMode.horizontalTb`（及非蒙文 `WritingMode.auto`）直接透传给 Flutter 原生 `Text` / `SelectableRegion` / `EditableText`，**完全不加载 Rust 动态库**。
+  - `WritingMode.verticalLr` 进入 Rust 排版内核 + Flutter 矢量渲染与编辑外壳。
+- **三级缺字（`.notdef`）动态回退**：Tier 1 指定蒙文字体 → Tier 2 Rust 内置回退链 → Tier 3 Flutter 系统 `ui.Paragraph`（带 LRU 缓存），完整保留 `𠮷`、`𰻞`、`👨‍👩‍👧‍👦` 等代理对与 ZWJ Emoji 组合序列，屏幕零豆腐块。
+- **多蒙文字体动态加载（包体零强制字体）**：插件本体不捆绑任何字体文件，业务方通过 `MglFontRegistry.registerAsset` / `registerBytes` / `registerFile` 按需加载任意标准 Unicode OpenType 蒙文字体（`.ttf` / `.otf` / `.ttc`），支持同段 `TextSpan` 混排与动态卸载。
+- **完整竖排编辑闭环**：`MglSelectableText` 与 `MglTextField`（配合 `MglTextEditingController`）支持 `TextInputClient` IME 几何坐标上报、横向短线闪烁光标、侧边竖排 Composing 下划线、跨列选区高亮、左右锚定工具栏、双击不劈开 `U+202F` 选词、硬件方向键重映射与光标越界自动横滑。
+- **Dart Build Hooks（Native Assets）**：通过 `hook/build.dart` 兼容 Flutter 3.38+ / SPM，修改 Rust 代码后 `flutter run` / `flutter test` / `flutter build` 自动触发对应目标平台增量编译与打包，无需 CocoaPods 脚本或手动拷贝动态库。
 
-## Project structure
+## 快速上手
 
-This template uses the following structure:
+### 1. 注册蒙文字体
 
-* `src`: Contains the native source code, and a CmakeFile.txt file for building
-  that source code into a dynamic library.
+```dart
+import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 
-* `lib`: Contains the Dart code that defines the API of the plugin, and which
-  calls into the native code using `dart:ffi`.
-
-* platform folders (`android`, `ios`, `windows`, etc.): Contains the build files
-  for building and bundling the native code library with the platform application.
-
-## Building and bundling native code
-
-The `pubspec.yaml` specifies FFI plugins as follows:
-
-```yaml
-  plugin:
-    platforms:
-      some_platform:
-        ffiPlugin: true
+await MglFontRegistry.registerAsset(
+  family: 'MongolRegular',
+  assetPath: 'assets/fonts/NotoSansMongolian-Regular.ttf',
+  isDefault: true,
+);
 ```
 
-This configuration invokes the native build for the various target platforms
-and bundles the binaries in Flutter applications using these FFI plugins.
+### 2. 双引擎文本显示（支持 `TextSpan` 与 `WidgetSpan`）
 
-This can be combined with dartPluginClass, such as when FFI is used for the
-implementation of one platform in a federated plugin:
-
-```yaml
-  plugin:
-    implements: some_other_plugin
-    platforms:
-      some_platform:
-        dartPluginClass: SomeClass
-        ffiPlugin: true
+```dart
+MglText.rich(
+  TextSpan(
+    style: const TextStyle(fontFamily: 'MongolRegular', fontSize: 22),
+    children: [
+      const TextSpan(text: 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 传统蒙古文 Flutter 🎯 '),
+      WidgetSpan(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: const Text('Badge'),
+        ),
+      ),
+    ],
+  ),
+  writingMode: WritingMode.auto,
+);
 ```
 
-A plugin can have both FFI and method channels:
+### 3. 可选文本与竖排编辑器
 
-```yaml
-  plugin:
-    platforms:
-      some_platform:
-        pluginClass: SomeName
-        ffiPlugin: true
+```dart
+final controller = MglTextEditingController(
+  text: 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ\u{202F}ᠲᠦ',
+);
+
+MglSelectableText(
+  'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 传统蒙古文 🎯',
+  writingMode: WritingMode.verticalLr,
+);
+
+MglTextField(
+  controller: controller,
+  writingMode: WritingMode.verticalLr,
+  hintText: 'ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ...',
+);
 ```
 
-The native build systems that are invoked by FFI (and method channel) plugins are:
+## 原生构建与开发命令
 
-* For Android: Gradle, which invokes the Android NDK for native builds.
-  * See the documentation in android/build.gradle.
-* For iOS and MacOS: Xcode, via CocoaPods.
-  * See the documentation in ios/mgl_ui.podspec.
-  * See the documentation in macos/mgl_ui.podspec.
-* For Linux and Windows: CMake.
-  * See the documentation in linux/CMakeLists.txt.
-  * See the documentation in windows/CMakeLists.txt.
+本项目使用 Dart Build Hooks（[hook/build.dart](hook/build.dart)）自动编译 `rust/mgl_ffi` 并通过 `@Native` 绑定至 `package:mongol_layout_engine/mgl_ffi`：
 
-## Binding to native code
+```bash
+# 运行 Rust 核心引擎与 C-ABI 测试（含 1,620 字性能基准与增量缓存基准）
+cargo test --manifest-path rust/Cargo.toml
+cargo test --release --manifest-path rust/Cargo.toml -- --nocapture
 
-To use the native code, bindings in Dart are needed.
-To avoid writing these by hand, they are generated from the header file
-(`src/mgl_ui.h`) by `package:ffigen`.
-Regenerate the bindings by running `dart run ffigen --config ffigen.yaml`.
+# 如修改了 rust/mgl_ffi/src/lib.rs 中的导出签名，重新生成 Dart 绑定
+cargo build --release --manifest-path rust/Cargo.toml -p mgl_ffi
+dart run ffigen --config ffigen.yaml
 
-## Invoking native code
+# 运行 Flutter 静态分析、单元测试与 Golden 视觉回归测试（自动触发 hook/build.dart）
+flutter analyze && flutter test
 
-Very short-running native functions can be directly invoked from any isolate.
-For example, see `sum` in `lib/mgl_ui.dart`.
+# 运行示例工程
+cd example && flutter run -d macos
+```
 
-Longer-running functions should be invoked on a helper isolate to avoid
-dropping frames in Flutter applications.
-For example, see `sumAsync` in `lib/mgl_ui.dart`.
+## 性能与包体实测基线（Release）
 
-## Flutter help
+| 指标 | 实测结果 |
+| --- | --- |
+| 1,620 字中蒙英 Emoji 混排全量 `segment + shape + layout` | **2.39 ms**（`< 5 ms` 目标） |
+| 20 段落（1,350 字）单字符编辑增量重排（`ParagraphShapeCache`） | **0.11 ms**（59 命中 / 1 未命中） |
+| 单架构 Release 动态库（`libmgl_ffi.dylib`，`opt-level="z"` + LTO + strip） | **1.0 MB 未压缩 / ~536 KB gzip** |
+| 插件本体强制捆绑字体 | **0 KB**（零强制字体依赖） |
+| 横排模式（`WritingMode.horizontalTb`）FFI 加载开销 | **0（未加载动态库）** |
 
-For help getting started with Flutter, view our
-[online documentation](https://docs.flutter.dev), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## 架构文档
 
+更多架构细节与测试语料请参见：
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/ROADMAP.md](docs/ROADMAP.md)
+- [docs/TEST_CORPUS.md](docs/TEST_CORPUS.md)
+- [docs/RESOURCES.md](docs/RESOURCES.md)

@@ -1,0 +1,193 @@
+import 'dart:io';
+
+import 'package:code_assets/code_assets.dart';
+import 'package:hooks/hooks.dart';
+
+void main(List<String> args) async {
+  await build(args, (input, output) async {
+    if (!input.config.buildCodeAssets) {
+      return;
+    }
+
+    final packageRoot = Directory.fromUri(input.packageRoot);
+    final rustDir = Directory.fromUri(packageRoot.uri.resolve('rust/'));
+    final manifestPath = File.fromUri(rustDir.uri.resolve('Cargo.toml')).path;
+
+    // Register incremental file dependencies so Rust edits automatically re-trigger this hook.
+    _addRustDependencies(rustDir, output);
+
+    final codeConfig = input.config.code;
+    final targetOS = codeConfig.targetOS;
+    final targetArch = codeConfig.targetArchitecture;
+
+    final isHostBuild =
+        targetOS == OS.current && targetArch == Architecture.current;
+    final rustTarget = isHostBuild
+        ? null
+        : _rustTargetTriple(
+            targetOS: targetOS,
+            targetArch: targetArch,
+            iosSdk: targetOS == OS.iOS ? codeConfig.iOS.targetSdk : null,
+          );
+
+    final cargoExe = _findCargoExecutable();
+    final cargoArgs = <String>[
+      'build',
+      '--release',
+      '--manifest-path',
+      manifestPath,
+      '-p',
+      'mgl_ffi',
+      if (rustTarget != null) ...<String>['--target', rustTarget],
+    ];
+
+    final cargoDir = File(cargoExe).parent.path;
+    final currentPath = Platform.environment['PATH'] ?? '';
+    final env = <String, String>{
+      ...Platform.environment,
+      'PATH': '$cargoDir:/opt/homebrew/bin:/usr/local/bin:$currentPath',
+    };
+
+    final result = await Process.run(
+      cargoExe,
+      cargoArgs,
+      workingDirectory: packageRoot.path,
+      environment: env,
+    );
+    if (result.exitCode != 0) {
+      throw ProcessException(
+        cargoExe,
+        cargoArgs,
+        'cargo build failed (exit ${result.exitCode}):\n'
+        '${result.stdout}\n${result.stderr}',
+        result.exitCode,
+      );
+    }
+
+    final libName = _dynamicLibFileName(targetOS);
+    final builtLibPath = rustTarget == null
+        ? rustDir.uri.resolve('target/release/$libName')
+        : rustDir.uri.resolve('target/$rustTarget/release/$libName');
+    final builtLibFile = File.fromUri(builtLibPath);
+    if (!builtLibFile.existsSync()) {
+      throw StateError('Expected compiled library at ${builtLibFile.path}');
+    }
+
+    final outLibFile = File.fromUri(input.outputDirectory.resolve(libName));
+    await outLibFile.parent.create(recursive: true);
+    await builtLibFile.copy(outLibFile.path);
+
+    // Fix install_name on macOS/iOS so Frameworks/@rpath loading works cleanly.
+    if (Platform.isMacOS && (targetOS == OS.macOS || targetOS == OS.iOS)) {
+      await Process.run('install_name_tool', <String>[
+        '-id',
+        '@rpath/$libName',
+        outLibFile.path,
+      ]);
+    }
+
+    output.assets.code.add(
+      CodeAsset(
+        package: input.packageName,
+        name: 'mgl_ffi',
+        linkMode: DynamicLoadingBundled(),
+        file: outLibFile.uri,
+      ),
+    );
+  });
+}
+
+void _addRustDependencies(Directory rustDir, BuildOutputBuilder output) {
+  final staticFiles = <String>[
+    'Cargo.toml',
+    'Cargo.lock',
+    'mgl_core/Cargo.toml',
+    'mgl_ffi/Cargo.toml',
+    'mgl_ffi/build.rs',
+    'mgl_ffi/cbindgen.toml',
+  ];
+  for (final rel in staticFiles) {
+    final file = File.fromUri(rustDir.uri.resolve(rel));
+    if (file.existsSync()) {
+      output.dependencies.add(file.uri);
+    }
+  }
+
+  for (final sub in <String>['mgl_core/src', 'mgl_ffi/src']) {
+    final dir = Directory.fromUri(rustDir.uri.resolve('$sub/'));
+    if (!dir.existsSync()) continue;
+    for (final entity in dir.listSync(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.rs')) {
+        output.dependencies.add(entity.uri);
+      }
+    }
+  }
+}
+
+String _findCargoExecutable() {
+  final home = Platform.environment['HOME'] ?? '';
+  final candidates = <String>[
+    if (home.isNotEmpty) '$home/.cargo/bin/cargo',
+    '/opt/homebrew/bin/cargo',
+    '/usr/local/bin/cargo',
+  ];
+  for (final path in candidates) {
+    if (File(path).existsSync()) {
+      return path;
+    }
+  }
+  return 'cargo';
+}
+
+String _dynamicLibFileName(OS os) {
+  if (os == OS.macOS || os == OS.iOS) return 'libmgl_ffi.dylib';
+  if (os == OS.windows) return 'mgl_ffi.dll';
+  return 'libmgl_ffi.so';
+}
+
+String _rustTargetTriple({
+  required OS targetOS,
+  required Architecture targetArch,
+  IOSSdk? iosSdk,
+}) {
+  if (targetOS == OS.macOS) {
+    return switch (targetArch) {
+      Architecture.arm64 => 'aarch64-apple-darwin',
+      Architecture.x64 => 'x86_64-apple-darwin',
+      _ => throw UnsupportedError('Unsupported macOS arch: $targetArch'),
+    };
+  }
+  if (targetOS == OS.iOS) {
+    final isSim = iosSdk == IOSSdk.iPhoneSimulator;
+    return switch (targetArch) {
+      Architecture.arm64 =>
+        isSim ? 'aarch64-apple-ios-sim' : 'aarch64-apple-ios',
+      Architecture.x64 => 'x86_64-apple-ios',
+      _ => throw UnsupportedError('Unsupported iOS arch: $targetArch'),
+    };
+  }
+  if (targetOS == OS.android) {
+    return switch (targetArch) {
+      Architecture.arm64 => 'aarch64-linux-android',
+      Architecture.arm => 'armv7-linux-androideabi',
+      Architecture.x64 => 'x86_64-linux-android',
+      Architecture.ia32 => 'i686-linux-android',
+      _ => throw UnsupportedError('Unsupported Android arch: $targetArch'),
+    };
+  }
+  if (targetOS == OS.linux) {
+    return switch (targetArch) {
+      Architecture.x64 => 'x86_64-unknown-linux-gnu',
+      Architecture.arm64 => 'aarch64-unknown-linux-gnu',
+      _ => throw UnsupportedError('Unsupported Linux arch: $targetArch'),
+    };
+  }
+  if (targetOS == OS.windows) {
+    return switch (targetArch) {
+      Architecture.x64 => 'x86_64-pc-windows-msvc',
+      Architecture.arm64 => 'aarch64-pc-windows-msvc',
+      _ => throw UnsupportedError('Unsupported Windows arch: $targetArch'),
+    };
+  }
+  throw UnsupportedError('Unsupported target OS: $targetOS');
+}

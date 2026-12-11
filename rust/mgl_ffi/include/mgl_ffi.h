@@ -12,6 +12,8 @@ typedef struct MglLayoutHandle MglLayoutHandle;
 
 typedef struct MglOutlineHandle MglOutlineHandle;
 
+typedef struct MglRectListHandle MglRectListHandle;
+
 typedef struct MglShapedHandle MglShapedHandle;
 
 typedef struct MglSpanInput {
@@ -323,6 +325,42 @@ struct MglRectC mgl_layout_caret_rect(const struct MglLayoutHandle *handle, uint
  */
 struct MglRangeC mgl_layout_word_boundary(const struct MglLayoutHandle *handle,
                                           uint32_t byte_offset);
+
+/**
+ * Computes non-overlapping vertical selection rectangles for `[start_byte, end_byte)`.
+ *
+ * Must be freed with [`mgl_rect_list_free`].
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_lines`].
+ */
+struct MglRectListHandle *mgl_layout_selection_boxes(const struct MglLayoutHandle *handle,
+                                                     uint32_t start_byte,
+                                                     uint32_t end_byte);
+
+/**
+ * Returns the number of rectangles in `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_selection_boxes`].
+ */
+uintptr_t mgl_rect_list_len(const struct MglRectListHandle *handle);
+
+/**
+ * Returns a pointer to the contiguous [`MglRectC`] array owned by `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_layout_selection_boxes`].
+ */
+const struct MglRectC *mgl_rect_list_ptr(const struct MglRectListHandle *handle);
+
+/**
+ * Frees a [`MglRectListHandle`] returned by [`mgl_layout_selection_boxes`].
+ *
+ * # Safety
+ * `handle` must be null or a live pointer previously returned by [`mgl_layout_selection_boxes`].
+ */
+void mgl_rect_list_free(struct MglRectListHandle *handle);
 
 /**
  * Frees a [`MglLayoutHandle`] returned by [`mgl_layout_lines`].

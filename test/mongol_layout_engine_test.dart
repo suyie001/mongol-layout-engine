@@ -25,24 +25,48 @@ void main() {
         WritingMode.verticalLr,
       );
 
+      final controller = MglTextEditingController(text: 'Hello 中文');
+      addTearDown(controller.dispose);
+
       await tester.pumpWidget(
-        const Directionality(
+        Directionality(
           textDirection: TextDirection.ltr,
-          child: Column(
-            children: [
-              MglText('Hello 中文 2026', writingMode: WritingMode.horizontalTb),
-              MglText('中文 Hello', writingMode: WritingMode.auto),
-              MglText(
-                'ᠮᠣᠩᠭᠣᠯ forced horizontal',
-                writingMode: WritingMode.horizontalTb,
+          child: Overlay(
+            initialEntries: [
+              OverlayEntry(
+                builder: (_) => Column(
+                  children: [
+                    const MglText(
+                      'Hello 中文 2026',
+                      writingMode: WritingMode.horizontalTb,
+                    ),
+                    const MglText('中文 Hello', writingMode: WritingMode.auto),
+                    const MglText(
+                      'ᠮᠣᠩᠭᠣᠯ forced horizontal',
+                      writingMode: WritingMode.horizontalTb,
+                    ),
+                    const MglSelectableText(
+                      'Selectable 中文 Hello',
+                      writingMode: WritingMode.auto,
+                    ),
+                    MglTextField(
+                      controller: controller,
+                      writingMode: WritingMode.auto,
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
         ),
       );
 
-      expect(find.byType(Text), findsNWidgets(3));
+      expect(find.byType(Text), findsNWidgets(4));
+      expect(find.byType(SelectableRegion), findsOneWidget);
+      expect(find.byType(EditableText), findsOneWidget);
       expect(MglNativeLoader.isLoaded, isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 

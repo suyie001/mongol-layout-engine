@@ -5,6 +5,8 @@ description: |
 
   Regenerate bindings with `dart run ffigen --config ffigen.yaml`.
 output: 'lib/src/ffi/mgl_ffi_bindings.g.dart'
+ffi-native:
+  asset-id: 'package:mongol_layout_engine/mgl_ffi'
 headers:
   entry-points:
     - 'rust/mgl_ffi/include/mgl_ffi.h'

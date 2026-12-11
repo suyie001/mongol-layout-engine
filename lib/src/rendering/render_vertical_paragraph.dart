@@ -26,10 +26,6 @@ final class RenderVerticalParagraph extends RenderBox
     GlyphPathCache? pathCache,
   }) : _pathCache = pathCache ?? GlyphPathCache.shared;
 
-  /// Horizontal baseline shift (in em units) aligning Noto Sans Mongolian's
-  /// Nirugu central spine (`~0.40 em` above horizontal baseline) to column center.
-  static const double _centralSpineEm = 0.40;
-
   InlineSpan _text;
   InlineSpan get text => _text;
   set text(InlineSpan value) {
@@ -161,7 +157,12 @@ final class RenderVerticalParagraph extends RenderBox
               line.x > clipBounds.right)) {
         continue;
       }
-      final picture = _linePictures[i] ??= _recordLinePicture(line, result);
+      final picture = _linePictures[i] ??= recordVerticalLinePicture(
+        line: line,
+        result: result,
+        defaultStyle: _defaultStyle,
+        pathCache: _pathCache,
+      );
       canvas.drawPicture(picture);
     }
 
@@ -169,63 +170,6 @@ final class RenderVerticalParagraph extends RenderBox
 
     // Paint WidgetSpan children after text runs.
     defaultPaint(context, offset);
-  }
-
-  ui.Picture _recordLinePicture(MglLayoutLine line, MglLayoutResult result) {
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-    final fillPaint = Paint()
-      ..style = PaintingStyle.fill
-      ..isAntiAlias = true;
-
-    for (final run in line.runs) {
-      final style = run.spanIndex < result.spanStyles.length
-          ? result.spanStyles[run.spanIndex]
-          : _defaultStyle;
-      fillPaint.color = style.color ?? _defaultStyle.color ?? const Color(0xFF000000);
-
-      switch (run.kind) {
-        case MglRunKind.glyphs:
-          final fontSize = run.fontSize;
-          final spineShift = _centralSpineEm * fontSize;
-          for (final g in run.glyphs) {
-            final path = _pathCache.getOrLoad(run.refId, g.glyphId);
-            if (path == null) {
-              continue;
-            }
-            canvas.save();
-            canvas.translate(g.x, g.y + g.xOffset);
-            canvas.rotate(math.pi / 2);
-            canvas.translate(0.0, spineShift - g.yOffset);
-            canvas.scale(fontSize, fontSize);
-            canvas.drawPath(path, fillPaint);
-            canvas.restore();
-          }
-          break;
-
-        case MglRunKind.fallback:
-          final paragraph = run.fallbackParagraph;
-          if (paragraph == null) {
-            break;
-          }
-          if (run.orientation == MglRunOrientation.upright) {
-            canvas.drawParagraph(paragraph, Offset(run.x, run.y));
-          } else {
-            canvas.save();
-            canvas.translate(run.x + run.width, run.y);
-            canvas.rotate(math.pi / 2);
-            canvas.drawParagraph(paragraph, Offset.zero);
-            canvas.restore();
-          }
-          break;
-
-        case MglRunKind.inlineObject:
-          // Painted by defaultPaint via RenderObject child tree.
-          break;
-      }
-    }
-
-    return recorder.endRecording();
   }
 
   @override
@@ -241,4 +185,71 @@ final class RenderVerticalParagraph extends RenderBox
     _disposeLinePictures();
     super.dispose();
   }
+}
+
+/// Horizontal baseline shift (in em units) aligning Noto Sans Mongolian's
+/// Nirugu central spine (`~0.40 em` above horizontal baseline) to column center.
+const double _kCentralSpineEm = 0.40;
+
+/// Records one TB-LR vertical column's shaped glyphs and fallback paragraphs into a [ui.Picture].
+ui.Picture recordVerticalLinePicture({
+  required MglLayoutLine line,
+  required MglLayoutResult result,
+  required TextStyle defaultStyle,
+  required GlyphPathCache pathCache,
+}) {
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final fillPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..isAntiAlias = true;
+
+  for (final run in line.runs) {
+    final style = run.spanIndex < result.spanStyles.length
+        ? result.spanStyles[run.spanIndex]
+        : defaultStyle;
+    fillPaint.color = style.color ?? defaultStyle.color ?? const Color(0xFF000000);
+
+    switch (run.kind) {
+      case MglRunKind.glyphs:
+        final fontSize = run.fontSize;
+        final spineShift = _kCentralSpineEm * fontSize;
+        for (final g in run.glyphs) {
+          final path = pathCache.getOrLoad(run.refId, g.glyphId);
+          if (path == null) {
+            continue;
+          }
+          canvas.save();
+          canvas.translate(g.x, g.y + g.xOffset);
+          canvas.rotate(math.pi / 2);
+          canvas.translate(0.0, spineShift - g.yOffset);
+          canvas.scale(fontSize, fontSize);
+          canvas.drawPath(path, fillPaint);
+          canvas.restore();
+        }
+        break;
+
+      case MglRunKind.fallback:
+        final paragraph = run.fallbackParagraph;
+        if (paragraph == null) {
+          break;
+        }
+        if (run.orientation == MglRunOrientation.upright) {
+          canvas.drawParagraph(paragraph, Offset(run.x, run.y));
+        } else {
+          canvas.save();
+          canvas.translate(run.x + run.width, run.y);
+          canvas.rotate(math.pi / 2);
+          canvas.drawParagraph(paragraph, Offset.zero);
+          canvas.restore();
+        }
+        break;
+
+      case MglRunKind.inlineObject:
+        // Painted by defaultPaint via RenderObject child tree.
+        break;
+    }
+  }
+
+  return recorder.endRecording();
 }
