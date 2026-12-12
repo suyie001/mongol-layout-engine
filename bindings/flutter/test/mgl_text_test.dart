@@ -4,7 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 
-const _fontPath = 'example/assets/fonts/NotoSansMongolian-Regular.ttf';
+const _fontPath = '../../assets/fonts/NotoSansMongolian-Regular.ttf';
 
 void main() {
   setUp(() async {

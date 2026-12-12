@@ -1,0 +1,69 @@
+package dev.mongollayout.engine.core
+
+/**
+ * Lazy JNI gatekeeper for `libmgl_jni.so`.
+ *
+ * The native library is NOT loaded until [ensureLoaded] is invoked, keeping
+ * [WritingMode.HORIZONTAL_TB] views zero-overhead.
+ */
+object MglNativeBridge {
+    @Volatile
+    var isLoaded: Boolean = false
+        private set
+
+    fun ensureLoaded() {
+        if (!isLoaded) {
+            synchronized(this) {
+                if (!isLoaded) {
+                    System.loadLibrary("mgl_jni")
+                    isLoaded = true
+                }
+            }
+        }
+    }
+
+    @JvmStatic external fun nativeVersion(): String
+
+    @JvmStatic external fun nativeRegisterFont(
+        family: String,
+        weight: Int,
+        italic: Boolean,
+        fontIndex: Int,
+        isDefault: Boolean,
+        bytes: ByteArray,
+    ): Int
+
+    @JvmStatic external fun nativeUnregisterFont(fontId: Int): Boolean
+    @JvmStatic external fun nativeUnregisterFamily(family: String): Int
+    @JvmStatic external fun nativeFontCount(): Int
+    @JvmStatic external fun nativeClearFonts()
+
+    @JvmStatic external fun nativeItemizeAndShape(
+        text: String,
+        fontFamily: String?,
+        weight: Int,
+        italic: Boolean,
+        fontSize: Float,
+        lineHeightFactor: Float,
+    ): Long
+
+    @JvmStatic external fun nativeFallbackRuns(shapedHandle: Long): FloatArray
+
+    @JvmStatic external fun nativeLayoutLines(
+        shapedHandle: Long,
+        externalMetrics: FloatArray,
+        maxHeight: Float,
+        defaultFontSize: Float,
+        defaultLineHeightFactor: Float,
+        caretThickness: Float,
+    ): Long
+
+    @JvmStatic external fun nativeLayoutSnapshot(layoutHandle: Long): FloatArray
+    @JvmStatic external fun nativeHitTest(layoutHandle: Long, x: Float, y: Float): IntArray
+    @JvmStatic external fun nativeCaretRect(layoutHandle: Long, byteOffset: Int): FloatArray
+    @JvmStatic external fun nativeSelectionBoxes(layoutHandle: Long, startByte: Int, endByte: Int): FloatArray
+    @JvmStatic external fun nativeWordBoundary(layoutHandle: Long, byteOffset: Int): IntArray
+    @JvmStatic external fun nativeExtractOutline(fontId: Int, glyphId: Int): FloatArray
+    @JvmStatic external fun nativeFreeShaped(shapedHandle: Long)
+    @JvmStatic external fun nativeFreeLayout(layoutHandle: Long)
+}

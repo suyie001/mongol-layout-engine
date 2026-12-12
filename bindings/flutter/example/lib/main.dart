@@ -23,6 +23,7 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
 
   late final MglTextEditingController _editorController;
   late final String _longDocument;
+  double _logoSize = 60;
 
   @override
   void initState() {
@@ -186,18 +187,11 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                                         color: Colors.indigo.shade100,
                                         borderRadius: BorderRadius.circular(6),
                                       ),
-                                      child: const Text(
-                                        'M4',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
+                                      child: FlutterLogo(size: _logoSize),
                                     ),
                                   ),
                                   const TextSpan(
-                                    text:
-                                        ' ᠨᠢᠭᠡ ᠬᠣᠶᠠᠷ ᠭᠤᠷᠪᠠ ᠳᠦᠷᠪᠡ ᠲᠠᠪᠤ ᠵᠢᠷᠭᠤᠭ\u{180E}ᠠ ᠳᠣᠯᠣᠭ\u{180E}ᠠ 𠮷 𰻞 👨‍👩‍👧‍👦',
+                                    text: ' ᠨᠢᠭᠡ ᠬᠣᠶᠠᠷ ᠭᠤᠷᠪᠠ ᠳᠦᠷᠪᠡ ᠲᠠᠪᠤ ᠵᠢᠷᠭᠤᠭ\u{180E}ᠠ ᠳᠣᠯᠣᠭ\u{180E}ᠠ 𠮷 𰻞 👨‍👩‍👧‍👦',
                                     style: TextStyle(fontSize: 22),
                                   ),
                                 ],
@@ -276,6 +270,16 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                       ],
                     ),
                   ),
+                Slider(
+                  value: _logoSize,
+                  min: 20,
+                  max: 200,
+                  onChanged: (value) {
+                    setState(() {
+                      _logoSize = value.clamp(20, 200);
+                    });
+                  },
+                ),
               ],
             ),
           ),

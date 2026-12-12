@@ -1000,7 +1000,7 @@ mod tests {
         mgl_font_clear_all();
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let font_path =
-            manifest_dir.join("../../example/assets/fonts/NotoSansMongolian-Regular.ttf");
+            manifest_dir.join("../../assets/fonts/NotoSansMongolian-Regular.ttf");
         let bytes = std::fs::read(&font_path).expect("read NotoSansMongolian");
 
         let fam = b"NotoSansMongolian";

@@ -66,9 +66,24 @@ MglTextField(
 );
 ```
 
+## 仓库结构（多端 Monorepo）
+
+```text
+mongol-layout-engine/
+├── rust/                  # 共享 Rust 核心（mgl_core / mgl_ffi / 后续 mgl_jni / mgl_wasm）
+├── assets/fonts/          # 共享测试基准字体（不随任何 SDK 本体强制打包）
+├── scripts/               # 跨端构建脚本（XCFramework / Android JNI / WASM）
+└── bindings/
+    ├── flutter/           # Flutter SDK（Dart Build Hooks + example/）
+    ├── apple/             # Apple 原生 SDK（iOS UIKit/SwiftUI + macOS AppKit/SwiftUI）
+    ├── android/           # Android 原生 SDK（Kotlin + Compose / View）
+    ├── web/               # Web WASM + Canvas2D TypeScript SDK
+    └── harmonyos/desktop/ # P1 平台扩展
+```
+
 ## 原生构建与开发命令
 
-本项目使用 Dart Build Hooks（[hook/build.dart](hook/build.dart)）自动编译 `rust/mgl_ffi` 并通过 `@Native` 绑定至 `package:mongol_layout_engine/mgl_ffi`：
+Flutter 端使用 Dart Build Hooks（[bindings/flutter/hook/build.dart](bindings/flutter/hook/build.dart)）自动编译 `rust/mgl_ffi` 并通过 `@Native` 绑定至 `package:mongol_layout_engine/mgl_ffi`：
 
 ```bash
 # 运行 Rust 核心引擎与 C-ABI 测试（含 1,620 字性能基准与增量缓存基准）
@@ -77,13 +92,13 @@ cargo test --release --manifest-path rust/Cargo.toml -- --nocapture
 
 # 如修改了 rust/mgl_ffi/src/lib.rs 中的导出签名，重新生成 Dart 绑定
 cargo build --release --manifest-path rust/Cargo.toml -p mgl_ffi
-dart run ffigen --config ffigen.yaml
+(cd bindings/flutter && dart run ffigen --config ffigen.yaml)
 
 # 运行 Flutter 静态分析、单元测试与 Golden 视觉回归测试（自动触发 hook/build.dart）
-flutter analyze && flutter test
+(cd bindings/flutter && flutter analyze && flutter test)
 
-# 运行示例工程
-cd example && flutter run -d macos
+# 运行 Flutter 示例工程
+(cd bindings/flutter/example && flutter run -d macos)
 ```
 
 ## 性能与包体实测基线（Release）

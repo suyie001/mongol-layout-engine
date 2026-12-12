@@ -1,0 +1,484 @@
+import CMglFfi
+import CoreGraphics
+import CoreText
+import Foundation
+
+public enum MglRunOrientation: UInt8, Sendable, Equatable {
+    case rotated = 0
+    case upright = 1
+}
+
+public enum MglRunKind: UInt8, Sendable, Equatable {
+    case glyphs = 0
+    case fallback = 1
+    case inlineObject = 2
+}
+
+public struct MglTextStyle: Sendable, Equatable {
+    public var fontFamily: String?
+    public var fontSize: CGFloat
+    public var weight: UInt16
+    public var italic: Bool
+    public var lineHeightFactor: CGFloat
+    public var color: CGColor
+
+    public init(
+        fontFamily: String? = nil,
+        fontSize: CGFloat = 20,
+        weight: UInt16 = 400,
+        italic: Bool = false,
+        lineHeightFactor: CGFloat = 1.2,
+        color: CGColor = CGColor(red: 0.07, green: 0.09, blue: 0.15, alpha: 1.0)
+    ) {
+        self.fontFamily = fontFamily
+        self.fontSize = fontSize
+        self.weight = weight
+        self.italic = italic
+        self.lineHeightFactor = lineHeightFactor
+        self.color = color
+    }
+}
+
+public struct MglTextSpan: Sendable, Equatable {
+    public var text: String
+    public var style: MglTextStyle
+
+    public init(text: String, style: MglTextStyle = MglTextStyle()) {
+        self.text = text
+        self.style = style
+    }
+}
+
+public struct MglLayoutGlyph: Sendable, Equatable {
+    public let glyphId: UInt32
+    public let clusterStart: Int
+    public let clusterEnd: Int
+    public let x: CGFloat
+    public let y: CGFloat
+    public let advance: CGFloat
+    public let xOffset: CGFloat
+    public let yOffset: CGFloat
+}
+
+public final class MglMeasuredFallback: @unchecked Sendable {
+    public let ctLine: CTLine
+    public let ascent: CGFloat
+    public let descent: CGFloat
+    public let width: CGFloat
+    public let height: CGFloat
+
+    init(ctLine: CTLine, ascent: CGFloat, descent: CGFloat, width: CGFloat, height: CGFloat) {
+        self.ctLine = ctLine
+        self.ascent = ascent
+        self.descent = descent
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct MglLayoutRun: @unchecked Sendable {
+    public let byteStart: Int
+    public let byteEnd: Int
+    public let spanIndex: Int
+    public let x: CGFloat
+    public let y: CGFloat
+    public let width: CGFloat
+    public let height: CGFloat
+    public let kind: MglRunKind
+    public let orientation: MglRunOrientation
+    public let refId: UInt32
+    public let fontSize: CGFloat
+    public let glyphs: [MglLayoutGlyph]
+    public let fallback: MglMeasuredFallback?
+}
+
+public struct MglLayoutLine: @unchecked Sendable {
+    public let lineIndex: Int
+    public let byteStart: Int
+    public let byteEnd: Int
+    public let rangeWithBreakEnd: Int
+    public let x: CGFloat
+    public let width: CGFloat
+    public let height: CGFloat
+    public let centerBaselineX: CGFloat
+    public let runs: [MglLayoutRun]
+}
+
+public struct MglLayoutResult: @unchecked Sendable {
+    public let width: CGFloat
+    public let height: CGFloat
+    public let lines: [MglLayoutLine]
+    public let spanStyles: [MglTextStyle]
+}
+
+public struct MglHitTestPosition: Sendable, Equatable {
+    public let utf16Offset: Int
+    public let lineIndex: Int
+    public let isUpstream: Bool
+}
+
+/// Retains a laid-out Rust `MglLayoutHandle` alongside its materialized result and UTF-8/UTF-16 mapper.
+public final class MglLayoutSession: @unchecked Sendable {
+    public let result: MglLayoutResult
+    public let mapper: MglUtf8Utf16Mapper
+    private var handle: OpaquePointer?
+    private let lock = NSLock()
+
+    internal init(result: MglLayoutResult, mapper: MglUtf8Utf16Mapper, handle: OpaquePointer) {
+        self.result = result
+        self.mapper = mapper
+        self.handle = handle
+    }
+
+    deinit {
+        if let h = handle {
+            mgl_layout_free(h)
+        }
+    }
+
+    public func hitTest(point: CGPoint) -> MglHitTestPosition {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else {
+            return MglHitTestPosition(utf16Offset: 0, lineIndex: 0, isUpstream: false)
+        }
+        let res = mgl_layout_hit_test(h, Float(point.x), Float(point.y))
+        return MglHitTestPosition(
+            utf16Offset: mapper.utf8ToUtf16(Int(res.byte_offset)),
+            lineIndex: Int(res.line_index),
+            isUpstream: res.affinity == 0
+        )
+    }
+
+    public func caretRect(utf16Offset: Int) -> CGRect {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return .zero }
+        let u8 = UInt32(mapper.utf16ToUtf8(utf16Offset))
+        let r = mgl_layout_caret_rect(h, u8)
+        return CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height))
+    }
+
+    public func selectionBoxes(utf16Range: NSRange) -> [CGRect] {
+        guard utf16Range.length > 0 else { return [] }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return [] }
+        let lo = UInt32(mapper.utf16ToUtf8(utf16Range.location))
+        let hi = UInt32(mapper.utf16ToUtf8(utf16Range.location + utf16Range.length))
+        guard lo != hi, let listHandle = mgl_layout_selection_boxes(h, lo, hi) else {
+            return []
+        }
+        defer { mgl_rect_list_free(listHandle) }
+        let count = Int(mgl_rect_list_len(listHandle))
+        guard count > 0, let ptr = mgl_rect_list_ptr(listHandle) else { return [] }
+        let buf = UnsafeBufferPointer(start: ptr, count: count)
+        return buf.map { r in
+            CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.width), height: CGFloat(r.height))
+        }
+    }
+
+    public func wordBoundary(at utf16Offset: Int) -> NSRange {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let h = handle else { return NSRange(location: 0, length: 0) }
+        let u8 = UInt32(mapper.utf16ToUtf8(utf16Offset))
+        let range = mgl_layout_word_boundary(h, u8)
+        let start = mapper.utf8ToUtf16(Int(range.start))
+        let end = mapper.utf8ToUtf16(Int(range.end))
+        return NSRange(location: start, length: max(0, end - start))
+    }
+
+    public func moveCaretVertically(utf16Offset: Int, delta: Int) -> Int {
+        mapper.moveClusterStep(utf16Offset, delta: delta)
+    }
+
+    public func moveCaretHorizontally(utf16Offset: Int, columnDelta: Int) -> Int {
+        guard !result.lines.isEmpty, columnDelta != 0 else {
+            return mapper.clampUtf16Boundary(utf16Offset)
+        }
+        let caret = caretRect(utf16Offset: utf16Offset)
+        var curLine = 0
+        var bestDx = CGFloat.infinity
+        for (i, line) in result.lines.enumerated() {
+            let d = abs(caret.minX - line.x)
+            if d < bestDx {
+                bestDx = d
+                curLine = i
+            }
+        }
+        let targetIdx = max(0, min(result.lines.count - 1, curLine + columnDelta))
+        if targetIdx == curLine {
+            let line = result.lines[curLine]
+            return mapper.utf8ToUtf16(columnDelta < 0 ? line.byteStart : line.byteEnd)
+        }
+        let targetLine = result.lines[targetIdx]
+        return hitTest(point: CGPoint(x: targetLine.centerBaselineX, y: caret.minY + 0.5)).utf16Offset
+    }
+}
+
+/// Two-phase TB-LR vertical layout coordinator bridging Rust `mgl_ffi` and Apple CoreText.
+public enum MglLayoutCoordinator {
+    public static func createSession(
+        text: String,
+        style: MglTextStyle = MglTextStyle(),
+        maxHeight: CGFloat,
+        caretThickness: CGFloat = 2.0
+    ) -> MglLayoutSession {
+        createSession(
+            spans: [MglTextSpan(text: text, style: style)],
+            defaultStyle: style,
+            maxHeight: maxHeight,
+            caretThickness: caretThickness
+        )
+    }
+
+    public static func createSession(
+        spans: [MglTextSpan],
+        defaultStyle: MglTextStyle = MglTextStyle(),
+        maxHeight: CGFloat,
+        caretThickness: CGFloat = 2.0
+    ) -> MglLayoutSession {
+        MglFontRegistry.shared.markNativeInvoked()
+
+        var fullText = ""
+        var utf8Bytes: [UInt8] = []
+        var flatRanges: [(start: Int, end: Int, style: MglTextStyle)] = []
+        for span in spans {
+            let start = utf8Bytes.count
+            let bytes = Array(span.text.utf8)
+            fullText.append(span.text)
+            utf8Bytes.append(contentsOf: bytes)
+            let end = utf8Bytes.count
+            flatRanges.append((start, end, span.style))
+        }
+
+        let mapper = MglUtf8Utf16Mapper(text: fullText)
+        let familyBuffers: [[UInt8]] = flatRanges.map { item in
+            if let fam = item.style.fontFamily, !fam.isEmpty {
+                return Array(fam.utf8)
+            }
+            return []
+        }
+
+        // Build MglSpanInput array while keeping family UTF-8 pointers alive.
+        var spanInputs: [MglSpanInput] = []
+        var familyPointers: [UnsafeMutablePointer<UInt8>?] = []
+        defer {
+            for ptr in familyPointers {
+                ptr?.deallocate()
+            }
+        }
+
+        for (i, item) in flatRanges.enumerated() {
+            let famBytes = familyBuffers[i]
+            let famPtr: UnsafeMutablePointer<UInt8>?
+            if !famBytes.isEmpty {
+                let alloc = UnsafeMutablePointer<UInt8>.allocate(capacity: famBytes.count)
+                alloc.initialize(from: famBytes, count: famBytes.count)
+                famPtr = alloc
+            } else {
+                famPtr = nil
+            }
+            familyPointers.append(famPtr)
+
+            spanInputs.append(
+                MglSpanInput(
+                    byte_start: UInt32(item.start),
+                    byte_end: UInt32(item.end),
+                    font_family_utf8: famPtr,
+                    font_family_len: UInt(famBytes.count),
+                    font_id: 0,
+                    weight: item.style.weight,
+                    italic: item.style.italic,
+                    font_size: Float(item.style.fontSize),
+                    line_height_factor: Float(item.style.lineHeightFactor),
+                    inline_object_id: 0,
+                    inline_width: 0,
+                    inline_height: 0
+                )
+            )
+        }
+
+        // Stage A: segment + shape in Rust.
+        let shapedHandle: OpaquePointer? = utf8Bytes.withUnsafeBufferPointer { textBuf in
+            spanInputs.withUnsafeBufferPointer { spanBuf in
+                mgl_itemize_and_shape(
+                    textBuf.baseAddress,
+                    UInt(textBuf.count),
+                    spanBuf.baseAddress,
+                    UInt(spanBuf.count)
+                )
+            }
+        }
+        guard let shaped = shapedHandle else {
+            fatalError("mgl_itemize_and_shape returned null")
+        }
+        defer { mgl_shaped_free(shaped) }
+
+        // Stage B prep: measure all FallbackRuns via CoreText CTLine (stripping Mongolian families).
+        let fbCount = Int(mgl_shaped_fallback_count(shaped))
+        var extMetrics: [MglExternalMetricC] = []
+        var measuredById: [UInt32: MglMeasuredFallback] = [:]
+
+        if fbCount > 0, let fbPtr = mgl_shaped_fallbacks_ptr(shaped) {
+            let fbBuf = UnsafeBufferPointer(start: fbPtr, count: fbCount)
+            extMetrics.reserveCapacity(fbCount)
+            for fb in fbBuf {
+                let s = Int(fb.byte_start)
+                let e = Int(fb.byte_end)
+                let slice = String(decoding: utf8Bytes[s..<e], as: UTF8.self)
+                let spanStyle = Int(fb.span_index) < flatRanges.count
+                    ? flatRanges[Int(fb.span_index)].style
+                    : defaultStyle
+
+                let measured = measureFallback(text: slice, style: spanStyle, fontSize: CGFloat(fb.font_size))
+                measuredById[fb.id] = measured
+
+                let isUpright = fb.orientation == 1
+                extMetrics.append(
+                    MglExternalMetricC(
+                        fallback_id: fb.id,
+                        width: Float(isUpright ? measured.width : measured.height),
+                        height: Float(isUpright ? measured.height : measured.width)
+                    )
+                )
+            }
+        }
+
+        // Stage B: compute final TB-LR lines in Rust.
+        let maxH = maxHeight.isFinite ? Float(maxHeight) : Float.infinity
+        let layoutHandle: OpaquePointer? = extMetrics.withUnsafeBufferPointer { extBuf in
+            mgl_layout_lines(
+                shaped,
+                extBuf.baseAddress,
+                UInt(extBuf.count),
+                maxH,
+                Float(defaultStyle.fontSize),
+                Float(defaultStyle.lineHeightFactor),
+                Float(caretThickness)
+            )
+        }
+        guard let layoutPtr = layoutHandle else {
+            fatalError("mgl_layout_lines returned null")
+        }
+
+        let view = mgl_layout_view(layoutPtr)
+        let lines = materializeLines(view: view, fallbacks: measuredById)
+        let styles = flatRanges.isEmpty ? [defaultStyle] : flatRanges.map(\.style)
+        let result = MglLayoutResult(
+            width: CGFloat(view.width),
+            height: CGFloat(view.height),
+            lines: lines,
+            spanStyles: styles
+        )
+        return MglLayoutSession(result: result, mapper: mapper, handle: layoutPtr)
+    }
+
+    private static func measureFallback(
+        text: String,
+        style: MglTextStyle,
+        fontSize: CGFloat
+    ) -> MglMeasuredFallback {
+        // Strip any Rust-registered Mongolian font family so CoreText uses system CJK/Emoji/Latin fallback.
+        let ctFont: CTFont
+        if let fam = style.fontFamily, !fam.isEmpty, !MglFontRegistry.shared.isRegisteredFamily(fam) {
+            ctFont = CTFontCreateWithName(fam as CFString, fontSize, nil)
+        } else {
+            ctFont = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+                ?? CTFontCreateWithName("HelveticaNeue" as CFString, fontSize, nil)
+        }
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): ctFont,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): style.color,
+        ]
+        let attrStr = NSAttributedString(string: text, attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let height = max(ascent + descent + leading, fontSize)
+        return MglMeasuredFallback(
+            ctLine: line,
+            ascent: ascent,
+            descent: descent,
+            width: max(width, 1.0),
+            height: height
+        )
+    }
+
+    private static func materializeLines(
+        view: MglLayoutViewC,
+        fallbacks: [UInt32: MglMeasuredFallback]
+    ) -> [MglLayoutLine] {
+        guard view.lines_len > 0, let linesPtr = view.lines else { return [] }
+        let linesBuf = UnsafeBufferPointer(start: linesPtr, count: Int(view.lines_len))
+        let runsBuf = view.runs != nil ? UnsafeBufferPointer(start: view.runs, count: Int(view.runs_len)) : nil
+        let glyphsBuf = view.glyphs != nil ? UnsafeBufferPointer(start: view.glyphs, count: Int(view.glyphs_len)) : nil
+
+        return linesBuf.map { lineC in
+            var runs: [MglLayoutRun] = []
+            if let runsBuf, lineC.run_count > 0 {
+                runs.reserveCapacity(Int(lineC.run_count))
+                for ri in 0..<Int(lineC.run_count) {
+                    let runC = runsBuf[Int(lineC.run_start) + ri]
+                    let kind = MglRunKind(rawValue: runC.kind) ?? .glyphs
+                    let ori = MglRunOrientation(rawValue: runC.orientation) ?? .rotated
+
+                    var glyphs: [MglLayoutGlyph] = []
+                    if kind == .glyphs, let glyphsBuf, runC.glyph_count > 0 {
+                        glyphs.reserveCapacity(Int(runC.glyph_count))
+                        for gi in 0..<Int(runC.glyph_count) {
+                            let g = glyphsBuf[Int(runC.glyph_start) + gi]
+                            glyphs.append(
+                                MglLayoutGlyph(
+                                    glyphId: g.glyph_id,
+                                    clusterStart: Int(g.cluster_start),
+                                    clusterEnd: Int(g.cluster_end),
+                                    x: CGFloat(g.x),
+                                    y: CGFloat(g.y),
+                                    advance: CGFloat(g.advance),
+                                    xOffset: CGFloat(g.x_offset),
+                                    yOffset: CGFloat(g.y_offset)
+                                )
+                            )
+                        }
+                    }
+
+                    runs.append(
+                        MglLayoutRun(
+                            byteStart: Int(runC.byte_start),
+                            byteEnd: Int(runC.byte_end),
+                            spanIndex: Int(runC.span_index),
+                            x: CGFloat(runC.x),
+                            y: CGFloat(runC.y),
+                            width: CGFloat(runC.width),
+                            height: CGFloat(runC.height),
+                            kind: kind,
+                            orientation: ori,
+                            refId: runC.ref_id,
+                            fontSize: CGFloat(runC.font_size),
+                            glyphs: glyphs,
+                            fallback: kind == .fallback ? fallbacks[runC.ref_id] : nil
+                        )
+                    )
+                }
+            }
+
+            return MglLayoutLine(
+                lineIndex: Int(lineC.line_index),
+                byteStart: Int(lineC.byte_start),
+                byteEnd: Int(lineC.byte_end),
+                rangeWithBreakEnd: Int(lineC.range_with_break_end),
+                x: CGFloat(lineC.x),
+                width: CGFloat(lineC.width),
+                height: CGFloat(lineC.height),
+                centerBaselineX: CGFloat(lineC.center_baseline_x),
+                runs: runs
+            )
+        }
+    }
+}

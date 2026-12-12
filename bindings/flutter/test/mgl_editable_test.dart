@@ -8,7 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mongol_layout_engine/mongol_layout_engine.dart';
 import 'package:mongol_layout_engine/src/widgets/mgl_selection_overlay.dart';
 
-const _fontPath = 'example/assets/fonts/NotoSansMongolian-Regular.ttf';
+const _fontPath = '../../assets/fonts/NotoSansMongolian-Regular.ttf';
 
 Widget _wrapWithOverlay(Widget child) {
   return Directionality(

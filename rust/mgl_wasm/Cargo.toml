@@ -1,0 +1,12 @@
+[package]
+name = "mgl_wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mgl_core = { path = "../mgl_core" }
+wasm-bindgen = "0.2"

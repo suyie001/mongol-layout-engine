@@ -11,7 +11,7 @@ use mgl_core::FontRegistry;
 
 fn load_noto_mongolian_bytes() -> Vec<u8> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let font_path = manifest_dir.join("../../example/assets/fonts/NotoSansMongolian-Regular.ttf");
+    let font_path = manifest_dir.join("../../assets/fonts/NotoSansMongolian-Regular.ttf");
     std::fs::read(&font_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", font_path.display()))
 }

@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "mgl_core",
     "mgl_ffi",
+    "mgl_jni",
+    "mgl_wasm",
 ]
 
 [profile.release]

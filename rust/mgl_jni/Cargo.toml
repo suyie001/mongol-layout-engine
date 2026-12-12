@@ -1,0 +1,12 @@
+[package]
+name = "mgl_jni"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+mgl_core = { path = "../mgl_core" }

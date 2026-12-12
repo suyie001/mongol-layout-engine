@@ -1,0 +1,15 @@
+{
+  "name": "@mongol-layout-engine/web",
+  "version": "0.1.0",
+  "description": "Traditional Mongolian (TB-LR) WebAssembly + Canvas2D layout and editing SDK.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/core.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

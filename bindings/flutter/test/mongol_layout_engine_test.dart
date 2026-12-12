@@ -77,7 +77,7 @@ void main() {
 
   test('MglFontRegistry registers and unregisters NotoSansMongolian bytes', () {
     MglFontRegistry.clearAll();
-    final fontFile = File('example/assets/fonts/NotoSansMongolian-Regular.ttf');
+    final fontFile = File('../../assets/fonts/NotoSansMongolian-Regular.ttf');
     expect(fontFile.existsSync(), isTrue);
 
     final bytes = fontFile.readAsBytesSync();

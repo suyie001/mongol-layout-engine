@@ -10,7 +10,7 @@ void main(List<String> args) async {
     }
 
     final packageRoot = Directory.fromUri(input.packageRoot);
-    final rustDir = Directory.fromUri(packageRoot.uri.resolve('rust/'));
+    final rustDir = _resolveRustDir(packageRoot);
     final manifestPath = File.fromUri(rustDir.uri.resolve('Cargo.toml')).path;
 
     // Register incremental file dependencies so Rust edits automatically re-trigger this hook.
@@ -95,6 +95,22 @@ void main(List<String> args) async {
       ),
     );
   });
+}
+
+Directory _resolveRustDir(Directory packageRoot) {
+  final candidates = <Uri>[
+    packageRoot.uri.resolve('../../rust/'),
+    packageRoot.uri.resolve('rust/'),
+  ];
+  for (final uri in candidates) {
+    final dir = Directory.fromUri(uri);
+    if (File.fromUri(dir.uri.resolve('Cargo.toml')).existsSync()) {
+      return dir;
+    }
+  }
+  throw StateError(
+    'Unable to locate Rust workspace Cargo.toml relative to ${packageRoot.path}',
+  );
 }
 
 void _addRustDependencies(Directory rustDir, BuildOutputBuilder output) {

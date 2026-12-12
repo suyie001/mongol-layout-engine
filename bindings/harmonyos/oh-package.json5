@@ -1,0 +1,7 @@
+{
+  "name": "@mongol-layout-engine/harmonyos",
+  "version": "0.1.0",
+  "description": "HarmonyOS NEXT (ArkTS) traditional Mongolian TB-LR layout engine binding backed by Rust libmgl_ffi.so.",
+  "main": "src/main/ets/Index.ets",
+  "license": "MIT"
+}

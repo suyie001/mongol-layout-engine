@@ -26,10 +26,17 @@ migrate_working_dir/
 # Flutter/Dart/Pub related
 # Libraries should not include pubspec.lock, per https://dart.dev/guides/libraries/private-files#pubspeclock.
 /pubspec.lock
+/bindings/flutter/pubspec.lock
 **/doc/api/
 .dart_tool/
 .flutter-plugins-dependencies
 /build/
+/bindings/flutter/build/
 /coverage/
 /rust/target/
-/macos/Frameworks/
+/bindings/apple/Artifacts/
+/bindings/android/.gradle/
+/bindings/android/**/build/
+/bindings/web/node_modules/
+/bindings/web/pkg/
+/bindings/web/dist/
