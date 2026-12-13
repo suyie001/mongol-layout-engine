@@ -71,7 +71,7 @@ void main() {
   );
 
   test('mglVersion lazily loads Rust library and returns version', () {
-    expect(mglVersion(), '0.1.0');
+    expect(mglVersion(), '0.2.0');
     expect(MglNativeLoader.isLoaded, isTrue);
   });
 

@@ -9,7 +9,16 @@ import android.text.TextPaint
 import java.io.Closeable
 
 enum class MglRunOrientation { ROTATED, UPRIGHT }
-enum class MglRunKind { GLYPHS, FALLBACK, INLINE_OBJECT }
+enum class MglRunKind { GLYPHS, FALLBACK, INLINE_OBJECT, ELLIPSIS }
+
+data class MglPageSlice(
+    val pageIndex: Int,
+    val byteStart: Int,
+    val byteEnd: Int,
+    val lineCount: Int,
+    val width: Float,
+    val height: Float,
+)
 
 data class MglTextStyle(
     val fontFamily: String? = null,
@@ -43,6 +52,7 @@ data class MglLayoutRun(
     val orientation: MglRunOrientation,
     val refId: Int,
     val fontSize: Float,
+    val centralSpineEm: Float = 0.40f,
     val glyphs: List<MglLayoutGlyph>,
     val fallbackLayout: StaticLayout? = null,
 )
@@ -63,6 +73,8 @@ data class MglLayoutResult(
     val width: Float,
     val height: Float,
     val lines: List<MglLayoutLine>,
+    val didExceedMaxLines: Boolean = false,
+    val consumedByteEnd: Int = 0,
 )
 
 data class MglHitTestPosition(
@@ -201,20 +213,105 @@ object VerticalLayoutCoordinator {
         }
     }
 
+    fun paginate(
+        text: String,
+        style: MglTextStyle,
+        pageWidth: Float,
+        pageHeight: Float,
+        columnSpacing: Float = 0f,
+        paragraphSpacing: Float = 0f,
+    ): List<MglPageSlice> {
+        MglNativeBridge.ensureLoaded()
+        val utf8Bytes = text.toByteArray(Charsets.UTF_8)
+        val shapedHandle = MglNativeBridge.nativeItemizeAndShape(
+            text,
+            style.fontFamily,
+            style.weight,
+            style.italic,
+            style.fontSizePx,
+            style.lineHeightFactor,
+        )
+        if (shapedHandle == 0L) return emptyList()
+        try {
+            val rawFallbacks = MglNativeBridge.nativeFallbackRuns(shapedHandle)
+            val fbCount = rawFallbacks.size / 7
+            val extMetrics = FloatArray(fbCount * 3)
+            for (i in 0 until fbCount) {
+                val base = i * 7
+                val fbId = rawFallbacks[base].toInt()
+                val byteStart = rawFallbacks[base + 1].toInt()
+                val byteEnd = rawFallbacks[base + 2].toInt()
+                val fbFontSize = rawFallbacks[base + 4]
+                val isUpright = rawFallbacks[base + 6].toInt() == 1
+                val slice = String(utf8Bytes, byteStart, byteEnd - byteStart, Charsets.UTF_8)
+                val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+                    textSize = fbFontSize
+                    color = style.color
+                    typeface = Typeface.DEFAULT
+                }
+                val measuredW = paint.measureText(slice).coerceAtLeast(1f)
+                val staticLayout = StaticLayout.Builder
+                    .obtain(slice, 0, slice.length, paint, kotlin.math.ceil(measuredW).toInt().coerceAtLeast(1))
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setIncludePad(false)
+                    .build()
+                val mBase = i * 3
+                extMetrics[mBase] = fbId.toFloat()
+                if (isUpright) {
+                    extMetrics[mBase + 1] = measuredW
+                    extMetrics[mBase + 2] = staticLayout.height.toFloat()
+                } else {
+                    extMetrics[mBase + 1] = staticLayout.height.toFloat()
+                    extMetrics[mBase + 2] = measuredW
+                }
+            }
+            val rawPages = MglNativeBridge.nativePaginate(
+                shapedHandle,
+                extMetrics,
+                pageWidth,
+                pageHeight,
+                style.fontSizePx,
+                style.lineHeightFactor,
+                columnSpacing,
+                paragraphSpacing,
+            )
+            val count = rawPages.size / 6
+            val out = ArrayList<MglPageSlice>(count)
+            for (pi in 0 until count) {
+                val o = pi * 6
+                out.add(
+                    MglPageSlice(
+                        pageIndex = rawPages[o].toInt(),
+                        byteStart = rawPages[o + 1].toInt(),
+                        byteEnd = rawPages[o + 2].toInt(),
+                        lineCount = rawPages[o + 3].toInt(),
+                        width = rawPages[o + 4],
+                        height = rawPages[o + 5],
+                    ),
+                )
+            }
+            return out
+        } finally {
+            MglNativeBridge.nativeFreeShaped(shapedHandle)
+        }
+    }
+
     private fun unpackSnapshot(
         raw: FloatArray,
         fallbackLayouts: Map<Int, StaticLayout>,
     ): MglLayoutResult {
-        if (raw.size < 5) return MglLayoutResult(0f, 0f, emptyList())
+        if (raw.size < 7) return MglLayoutResult(0f, 0f, emptyList())
         val width = raw[0]
         val height = raw[1]
         val lineCount = raw[2].toInt()
         val runCount = raw[3].toInt()
         val glyphCount = raw[4].toInt()
+        val didExceedMaxLines = raw[5] > 0.5f
+        val consumedByteEnd = raw[6].toInt()
 
-        val linesOffset = 5
+        val linesOffset = 7
         val runsOffset = linesOffset + lineCount * 10
-        val glyphsOffset = runsOffset + runCount * 13
+        val glyphsOffset = runsOffset + runCount * 14
 
         val allGlyphs = ArrayList<MglLayoutGlyph>(glyphCount)
         for (gi in 0 until glyphCount) {
@@ -235,16 +332,18 @@ object VerticalLayoutCoordinator {
 
         val allRuns = ArrayList<MglLayoutRun>(runCount)
         for (ri in 0 until runCount) {
-            val o = runsOffset + ri * 13
+            val o = runsOffset + ri * 14
             val kind = when (raw[o + 7].toInt()) {
                 0 -> MglRunKind.GLYPHS
                 1 -> MglRunKind.FALLBACK
-                else -> MglRunKind.INLINE_OBJECT
+                2 -> MglRunKind.INLINE_OBJECT
+                else -> MglRunKind.ELLIPSIS
             }
             val ori = if (raw[o + 8].toInt() == 1) MglRunOrientation.UPRIGHT else MglRunOrientation.ROTATED
             val refId = raw[o + 9].toInt()
-            val gStart = raw[o + 11].toInt()
-            val gCount = raw[o + 12].toInt()
+            val centralSpineEm = raw[o + 11]
+            val gStart = raw[o + 12].toInt()
+            val gCount = raw[o + 13].toInt()
             val runGlyphs = if (kind == MglRunKind.GLYPHS && gCount > 0) {
                 allGlyphs.subList(gStart, gStart + gCount)
             } else {
@@ -263,6 +362,7 @@ object VerticalLayoutCoordinator {
                     orientation = ori,
                     refId = refId,
                     fontSize = raw[o + 10],
+                    centralSpineEm = centralSpineEm,
                     glyphs = runGlyphs,
                     fallbackLayout = if (kind == MglRunKind.FALLBACK) fallbackLayouts[refId] else null,
                 ),
@@ -289,6 +389,6 @@ object VerticalLayoutCoordinator {
             )
         }
 
-        return MglLayoutResult(width, height, lines)
+        return MglLayoutResult(width, height, lines, didExceedMaxLines, consumedByteEnd)
     }
 }

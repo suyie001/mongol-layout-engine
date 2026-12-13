@@ -104,7 +104,7 @@ public enum MglCoreGraphicsRenderer {
             switch run.kind {
             case .glyphs:
                 let fontSize = run.fontSize
-                let spineShift = centralSpineEm * fontSize
+                let spineShift = run.centralSpineEm * fontSize
                 ctx.saveGState()
                 ctx.setFillColor(style.color)
                 for g in run.glyphs {
@@ -138,7 +138,7 @@ public enum MglCoreGraphicsRenderer {
                 }
                 ctx.restoreGState()
 
-            case .inlineObject:
+            case .inlineObject, .ellipsis:
                 break
             }
         }

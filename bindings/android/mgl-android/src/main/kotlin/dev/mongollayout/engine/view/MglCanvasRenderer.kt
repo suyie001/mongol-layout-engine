@@ -61,7 +61,7 @@ object MglCanvasRenderer {
                 when (run.kind) {
                     MglRunKind.GLYPHS -> {
                         val fs = run.fontSize
-                        val spineShift = CENTRAL_SPINE_EM * fs
+                        val spineShift = run.centralSpineEm * fs
                         for (g in run.glyphs) {
                             val path = pathCache.getOrLoad(run.refId, g.glyphId) ?: continue
                             canvas.save()
@@ -88,7 +88,7 @@ object MglCanvasRenderer {
                         canvas.restore()
                     }
 
-                    MglRunKind.INLINE_OBJECT -> Unit
+                    MglRunKind.INLINE_OBJECT, MglRunKind.ELLIPSIS -> Unit
                 }
             }
         }

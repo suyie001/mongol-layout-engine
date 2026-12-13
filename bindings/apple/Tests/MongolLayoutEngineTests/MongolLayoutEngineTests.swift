@@ -34,7 +34,7 @@ final class MongolLayoutEngineTests: XCTestCase {
 
     func test02FontRegistryAndGlyphPathCache() throws {
         MglFontRegistry.shared.clearAll()
-        XCTAssertEqual(MglFontRegistry.engineVersion(), "0.1.0")
+        XCTAssertEqual(MglFontRegistry.engineVersion(), "0.2.0")
         XCTAssertTrue(MglFontRegistry.shared.hasInvokedNative)
 
         let fontId = try MglFontRegistry.shared.registerFile(
@@ -179,4 +179,45 @@ final class MongolLayoutEngineTests: XCTestCase {
         XCTAssertEqual(view.text, "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ")
     }
     #endif
+
+    func test05V02CentralSpineMaxLinesAndPagination() throws {
+        MglFontRegistry.shared.clearAll()
+        try MglFontRegistry.shared.registerFile(
+            family: "NotoSansMongolian",
+            url: Self.fontURL,
+            isDefault: true
+        )
+
+        let longText = Array(repeating: "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 传统", count: 12).joined(separator: " ")
+        let style = MglTextStyle(fontFamily: "NotoSansMongolian", fontSize: 20)
+
+        let truncated = MglLayoutCoordinator.createSession(
+            text: longText,
+            style: style,
+            maxHeight: 140,
+            maxLines: 2,
+            ellipsis: "᠁",
+            textAlign: .justify
+        )
+        XCTAssertEqual(truncated.result.lines.count, 2)
+        XCTAssertTrue(truncated.result.didExceedMaxLines)
+        XCTAssertLessThan(truncated.result.consumedByteEnd, longText.utf8.count)
+        let firstGlyphRun = truncated.result.lines[0].runs.first(where: { $0.kind == .glyphs })
+        XCTAssertNotNil(firstGlyphRun)
+        XCTAssertGreaterThan(firstGlyphRun!.centralSpineEm, 0.35)
+        XCTAssertLessThan(firstGlyphRun!.centralSpineEm, 0.45)
+
+        let pages = MglLayoutCoordinator.paginate(
+            text: longText,
+            style: style,
+            pageWidth: 90,
+            pageHeight: 140
+        )
+        XCTAssertGreaterThanOrEqual(pages.count, 2)
+        XCTAssertEqual(pages.first?.byteStart, 0)
+        XCTAssertEqual(pages.last?.byteEnd, longText.utf8.count)
+        for i in 0..<(pages.count - 1) {
+            XCTAssertEqual(pages[i].byteEnd, pages[i + 1].byteStart)
+        }
+    }
 }

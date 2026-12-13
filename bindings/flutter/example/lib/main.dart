@@ -22,6 +22,8 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
   String? _error;
 
   late final MglTextEditingController _editorController;
+  late final FocusNode _editorFocusNode;
+  bool _isEditorFocused = false;
   late final String _longDocument;
   double _logoSize = 60;
 
@@ -31,8 +33,16 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
     _editorController = MglTextEditingController(
       text: 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 传统编辑 Flutter 🎯\nᠬᠦᠮᠦᠨ ᠪᠦᠷ ᠲᠥᠷᠥᠵᠦ',
     );
+    _editorFocusNode = FocusNode()..addListener(_handleEditorFocusChange);
     _longDocument = _buildLongDocument();
     _initFonts();
+  }
+
+  void _handleEditorFocusChange() {
+    final focused = _editorFocusNode.hasFocus;
+    if (focused != _isEditorFocused && mounted) {
+      setState(() => _isEditorFocused = focused);
+    }
   }
 
   static String _buildLongDocument() {
@@ -73,85 +83,96 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
 
   @override
   void dispose() {
+    _editorFocusNode.removeListener(_handleEditorFocusChange);
+    _editorFocusNode.dispose();
     _editorController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final hideChrome = _isEditorFocused;
     return MaterialApp(
       scrollBehavior: const _MglScrollBehavior(),
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo),
       home: DefaultTabController(
         length: 5,
         child: Scaffold(
-          appBar: AppBar(
-            title: const Text('mongol_layout_engine Showcase'),
-            bottom: const TabBar(
-              isScrollable: true,
-              tabs: [
-                Tab(text: '混排与多字体'),
-                Tab(text: '千字长文横滑'),
-                Tab(text: '可选文本'),
-                Tab(text: '竖排编辑器'),
-                Tab(text: '电子书分页'),
-              ],
-            ),
-          ),
-          body: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    SegmentedButton<WritingMode>(
-                      segments: const [
-                        ButtonSegment(
-                          value: WritingMode.verticalLr,
-                          label: Text('TB-LR Vertical'),
-                        ),
-                        ButtonSegment(
-                          value: WritingMode.horizontalTb,
-                          label: Text('Horizontal'),
-                        ),
-                        ButtonSegment(
-                          value: WritingMode.auto,
-                          label: Text('Auto'),
-                        ),
-                      ],
-                      selected: <WritingMode>{_mode},
-                      onSelectionChanged: (selection) {
-                        setState(() => _mode = selection.first);
-                      },
-                    ),
-                    ActionChip(
-                      label: Text('Font: $_activeFamily'),
-                      onPressed: () {
-                        setState(() {
-                          _activeFamily = _activeFamily == 'MongolRegular'
-                              ? 'MongolTitle'
-                              : 'MongolRegular';
-                        });
-                      },
-                    ),
-                    Text('FFI loaded: ${MglNativeLoader.isLoaded}'),
-                  ],
+          appBar: hideChrome
+              ? null
+              : AppBar(
+                  title: const Text('mongol_layout_engine Showcase'),
+                  bottom: const TabBar(
+                    isScrollable: true,
+                    tabs: [
+                      Tab(text: '混排与多字体'),
+                      Tab(text: '千字长文横滑'),
+                      Tab(text: '可选文本'),
+                      Tab(text: '竖排编辑器'),
+                      Tab(text: '电子书分页'),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 16),
-                if (_error != null)
-                  Text(
-                    'Font error: $_error',
-                    style: const TextStyle(color: Colors.red),
-                  )
-                else if (!_fontsReady && _mode != WritingMode.horizontalTb)
-                  const Center(child: CircularProgressIndicator())
-                else
-                  Expanded(
-                    child: TabBarView(
+          body: SafeArea(
+            top: hideChrome,
+            bottom: false,
+            child: Padding(
+              padding: EdgeInsets.all(hideChrome ? 8 : 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!hideChrome) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        SegmentedButton<WritingMode>(
+                          segments: const [
+                            ButtonSegment(
+                              value: WritingMode.verticalLr,
+                              label: Text('TB-LR Vertical'),
+                            ),
+                            ButtonSegment(
+                              value: WritingMode.horizontalTb,
+                              label: Text('Horizontal'),
+                            ),
+                            ButtonSegment(
+                              value: WritingMode.auto,
+                              label: Text('Auto'),
+                            ),
+                          ],
+                          selected: <WritingMode>{_mode},
+                          onSelectionChanged: (selection) {
+                            setState(() => _mode = selection.first);
+                          },
+                        ),
+                        ActionChip(
+                          label: Text('Font: $_activeFamily'),
+                          onPressed: () {
+                            setState(() {
+                              _activeFamily = _activeFamily == 'MongolRegular'
+                                  ? 'MongolTitle'
+                                  : 'MongolRegular';
+                            });
+                          },
+                        ),
+                        Text('FFI loaded: ${MglNativeLoader.isLoaded}'),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                  if (_error != null)
+                    Text(
+                      'Font error: $_error',
+                      style: const TextStyle(color: Colors.red),
+                    )
+                  else if (!_fontsReady && _mode != WritingMode.horizontalTb)
+                    const Center(child: CircularProgressIndicator())
+                  else
+                    Expanded(
+                      key: const ValueKey<String>('main_tab_view'),
+                      child: TabBarView(
                       physics: const NeverScrollableScrollPhysics(),
                       children: [
                         // Tab 1: Dual-engine, multi-font, mixed fallback & WidgetSpan
@@ -230,39 +251,85 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                           ),
                         ),
                         // Tab 4: MglTextField editable form
-                        _ShowcaseCard(
+                        Container(
+                          padding: hideChrome
+                              ? EdgeInsets.zero
+                              : const EdgeInsets.all(16),
+                          decoration: hideChrome
+                              ? null
+                              : BoxDecoration(
+                                  color: Colors.grey.shade50,
+                                  border: Border.all(
+                                    color: Colors.grey.shade300,
+                                  ),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              ValueListenableBuilder<TextEditingValue>(
-                                valueListenable: _editorController,
-                                builder: (_, value, _) => Text(
-                                  '字符数: ${value.text.characters.length} | '
-                                  '选区: ${value.selection.start}..${value.selection.end}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey.shade700,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Expanded(
-                                child: MglTextField(
-                                  controller: _editorController,
-                                  writingMode: _mode,
-                                  hintText: 'ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ...',
-                                  style: TextStyle(
-                                    fontFamily: _activeFamily,
-                                    fontSize: 22,
-                                    color: Colors.black87,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: Colors.indigo.shade200,
+                              if (!hideChrome) ...[
+                                ValueListenableBuilder<TextEditingValue>(
+                                  valueListenable: _editorController,
+                                  builder: (_, value, _) => Text(
+                                    '字符数: ${value.text.characters.length} | '
+                                    '选区: ${value.selection.start}..${value.selection.end}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade700,
                                     ),
                                   ),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              Expanded(
+                                key: const ValueKey<String>('editor_field_slot'),
+                                child: Stack(
+                                  children: [
+                                    Positioned.fill(
+                                      child: MglTextField(
+                                        key: const ValueKey<String>(
+                                          'mgl_example_text_field',
+                                        ),
+                                        controller: _editorController,
+                                        focusNode: _editorFocusNode,
+                                        writingMode: _mode,
+                                        hintText: 'ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ...',
+                                        style: TextStyle(
+                                          fontFamily: _activeFamily,
+                                          fontSize: 22,
+                                          color: Colors.black87,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: Colors.indigo.shade200,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (hideChrome)
+                                      Positioned(
+                                        top: 8,
+                                        right: 8,
+                                        child: FilledButton.tonalIcon(
+                                          onPressed: _editorFocusNode.unfocus,
+                                          icon: const Icon(
+                                            Icons.keyboard_hide,
+                                            size: 16,
+                                          ),
+                                          label: const Text('完成'),
+                                          style: FilledButton.styleFrom(
+                                            visualDensity:
+                                                VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -277,17 +344,19 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                       ],
                     ),
                   ),
-                Slider(
-                  value: _logoSize,
-                  min: 20,
-                  max: 200,
-                  onChanged: (value) {
-                    setState(() {
-                      _logoSize = value.clamp(20, 200);
-                    });
-                  },
-                ),
-              ],
+                  if (!hideChrome)
+                    Slider(
+                      value: _logoSize,
+                      min: 20,
+                      max: 200,
+                      onChanged: (value) {
+                        setState(() {
+                          _logoSize = value.clamp(20, 200);
+                        });
+                      },
+                    ),
+                ],
+              ),
             ),
           ),
         ),

@@ -93,7 +93,7 @@ export function drawVerticalLayout(
     for (const run of line.runs) {
       if (run.kind === 'glyphs') {
         const fs = run.fontSize;
-        const spineShift = CENTRAL_SPINE_EM * fs;
+        const spineShift = (run.centralSpineEm || CENTRAL_SPINE_EM) * fs;
         for (const g of run.glyphs) {
           const path = pathCache.getOrLoad(provider, run.refId, g.glyphId);
           if (!path) continue;

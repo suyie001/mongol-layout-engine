@@ -1,6 +1,6 @@
 {
   "name": "@mongol-layout-engine/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Traditional Mongolian (TB-LR) WebAssembly + Canvas2D layout and editing SDK.",
   "type": "module",
   "main": "./dist/index.js",

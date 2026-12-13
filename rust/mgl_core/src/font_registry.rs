@@ -46,6 +46,16 @@ pub struct FontRecord {
     /// Vertical center axis offset in em units (`(y_min + y_max) * 0.5 / upem`) used to align
     /// rotated Mongolian glyphs along the column's `center_baseline_x`.
     pub central_spine_em: f32,
+    /// Glyph ID for ASCII space (`U+0020`), used as an invisible blank glyph when suppressing
+    /// font-baked visible diagnostic boxes for default-ignorable control characters.
+    pub space_glyph_id: u32,
+    /// Glyph ID for `U+25CC` (Dotted Circle), used to suppress synthetic dotted circles
+    /// inserted by fonts/shapers when the source text does not contain `U+25CC`.
+    pub dotted_circle_glyph_id: Option<u32>,
+    /// Nominal `cmap` glyph IDs of default-ignorable Mongolian/joining control characters
+    /// (`U+180B..=U+180F`, `U+200C`, `U+200D`, `U+202F`) that have non-empty visible outlines
+    /// (e.g. Noto Sans Mongolian v3's UTN #57 dashed boxes `[1]`, `[2]`, `[3]`, `[ ]`).
+    pub visible_control_glyph_ids: Vec<u32>,
     pub skrifa_font: skrifa::font::Font,
     pub harfrust_font: harfrust::Font,
 }
@@ -175,6 +185,22 @@ impl FontRegistry {
         let (ascent, descent, line_gap) = extract_line_metrics(&skrifa_font, units_per_em);
         let central_spine_em =
             compute_central_spine_em(&skrifa_font, units_per_em, ascent, descent);
+        let space_glyph_id = skrifa_font
+            .charmap()
+            .map_unicode(' ')
+            .map(|gid| gid.to_u32())
+            .unwrap_or(0);
+        let dotted_circle_glyph_id = skrifa_font
+            .charmap()
+            .map_unicode('\u{25CC}')
+            .map(|gid| gid.to_u32())
+            .filter(|&gid| gid != 0);
+        let visible_control_glyph_ids = detect_visible_control_glyph_ids(
+            &skrifa_font,
+            &harfrust_font,
+            space_glyph_id,
+            dotted_circle_glyph_id,
+        );
 
         let id = self.allocate_id();
         let record = FontRecord {
@@ -190,6 +216,9 @@ impl FontRegistry {
             descent,
             line_gap,
             central_spine_em,
+            space_glyph_id,
+            dotted_circle_glyph_id,
+            visible_control_glyph_ids,
             skrifa_font,
             harfrust_font,
         };
@@ -447,6 +476,72 @@ fn compute_central_spine_em(
 
     // 3. Final fallback default.
     DEFAULT_CENTRAL_SPINE_EM
+}
+
+/// Inspects default-ignorable Mongolian & joining control characters by both `cmap` and
+/// standalone `harfrust` Mongolian shaping, collecting any output glyph IDs that contain
+/// visible vector outlines (such as Noto Sans Mongolian v3's UTN #57 diagnostic dashed boxes
+/// `mvs.nominal`, `fvs1`–`fvs4`, `nnbsp`). Fonts whose control glyphs are already invisible
+/// are unaffected, and valid contextual substitutions (e.g. `mvs.narrow`, `mvs.wide`,
+/// `fvs1.effective`) use distinct empty glyphs and remain untouched.
+fn detect_visible_control_glyph_ids(
+    font: &skrifa::font::Font,
+    harfrust_font: &harfrust::Font,
+    space_glyph_id: u32,
+    dotted_circle_glyph_id: Option<u32>,
+) -> Vec<u32> {
+    const CONTROL_CHARS: [char; 8] = [
+        '\u{180B}', // FVS1
+        '\u{180C}', // FVS2
+        '\u{180D}', // FVS3
+        '\u{180E}', // MVS
+        '\u{180F}', // FVS4
+        '\u{200C}', // ZWNJ
+        '\u{200D}', // ZWJ
+        '\u{202F}', // NNBSP
+    ];
+    let charmap = font.charmap();
+    let outlines = font.outline_glyphs();
+    let options = DrawOptions::new();
+    let shaper_font = harfrust::ShaperFont::new(harfrust_font);
+    let mut buf = harfrust::Buffer::new();
+    let mong_script = harfrust::Script::from_iso15924_tag(harfrust::Tag::new(b"Mong"));
+    let mut result = Vec::new();
+
+    let mut maybe_record = |raw_gid: u32| {
+        if raw_gid == 0
+            || raw_gid == space_glyph_id
+            || dotted_circle_glyph_id == Some(raw_gid)
+            || result.contains(&raw_gid)
+        {
+            return;
+        }
+        let gid = skrifa::GlyphId::new(raw_gid);
+        if let Some(outline) = outlines.get(gid) {
+            let mut sink = SpineBoundsSink::new();
+            if outline.draw(&options, DrawMemory::default(), &mut sink).is_ok() && sink.has_points {
+                result.push(raw_gid);
+            }
+        }
+    };
+
+    for ch in CONTROL_CHARS {
+        if let Some(gid) = charmap.map_unicode(ch) {
+            maybe_record(gid.to_u32());
+        }
+
+        buf.clear();
+        let mut utf8 = [0u8; 4];
+        buf.push_str(ch.encode_utf8(&mut utf8));
+        buf.set_direction(harfrust::Direction::LeftToRight);
+        buf.set_script(mong_script);
+        if harfrust::shape(&shaper_font, &mut buf, harfrust::ShapeOptions::default()).is_ok() {
+            for info in buf.glyph_infos() {
+                maybe_record(info.glyph_id);
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]

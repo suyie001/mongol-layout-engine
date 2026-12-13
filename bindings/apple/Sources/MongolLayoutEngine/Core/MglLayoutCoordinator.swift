@@ -12,6 +12,23 @@ public enum MglRunKind: UInt8, Sendable, Equatable {
     case glyphs = 0
     case fallback = 1
     case inlineObject = 2
+    case ellipsis = 3
+}
+
+public enum MglVerticalTextAlign: UInt8, Sendable, Equatable {
+    case start = 0
+    case center = 1
+    case end = 2
+    case justify = 3
+}
+
+public struct MglPageSlice: Sendable, Equatable {
+    public let pageIndex: Int
+    public let byteStart: Int
+    public let byteEnd: Int
+    public let lineCount: Int
+    public let width: CGFloat
+    public let height: CGFloat
 }
 
 public struct MglTextStyle: Sendable, Equatable {
@@ -88,6 +105,7 @@ public struct MglLayoutRun: @unchecked Sendable {
     public let orientation: MglRunOrientation
     public let refId: UInt32
     public let fontSize: CGFloat
+    public let centralSpineEm: CGFloat
     public let glyphs: [MglLayoutGlyph]
     public let fallback: MglMeasuredFallback?
 }
@@ -107,6 +125,8 @@ public struct MglLayoutLine: @unchecked Sendable {
 public struct MglLayoutResult: @unchecked Sendable {
     public let width: CGFloat
     public let height: CGFloat
+    public let didExceedMaxLines: Bool
+    public let consumedByteEnd: Int
     public let lines: [MglLayoutLine]
     public let spanStyles: [MglTextStyle]
 }
@@ -223,12 +243,28 @@ public enum MglLayoutCoordinator {
         text: String,
         style: MglTextStyle = MglTextStyle(),
         maxHeight: CGFloat,
+        maxWidth: CGFloat = .infinity,
+        maxLines: Int = 0,
+        ellipsis: String? = nil,
+        textAlign: MglVerticalTextAlign = .start,
+        columnSpacing: CGFloat = 0,
+        paragraphSpacing: CGFloat = 0,
+        letterSpacing: CGFloat = 0,
+        wordSpacing: CGFloat = 0,
         caretThickness: CGFloat = 2.0
     ) -> MglLayoutSession {
         createSession(
             spans: [MglTextSpan(text: text, style: style)],
             defaultStyle: style,
             maxHeight: maxHeight,
+            maxWidth: maxWidth,
+            maxLines: maxLines,
+            ellipsis: ellipsis,
+            textAlign: textAlign,
+            columnSpacing: columnSpacing,
+            paragraphSpacing: paragraphSpacing,
+            letterSpacing: letterSpacing,
+            wordSpacing: wordSpacing,
             caretThickness: caretThickness
         )
     }
@@ -237,6 +273,14 @@ public enum MglLayoutCoordinator {
         spans: [MglTextSpan],
         defaultStyle: MglTextStyle = MglTextStyle(),
         maxHeight: CGFloat,
+        maxWidth: CGFloat = .infinity,
+        maxLines: Int = 0,
+        ellipsis: String? = nil,
+        textAlign: MglVerticalTextAlign = .start,
+        columnSpacing: CGFloat = 0,
+        paragraphSpacing: CGFloat = 0,
+        letterSpacing: CGFloat = 0,
+        wordSpacing: CGFloat = 0,
         caretThickness: CGFloat = 2.0
     ) -> MglLayoutSession {
         MglFontRegistry.shared.markNativeInvoked()
@@ -346,21 +390,37 @@ public enum MglLayoutCoordinator {
             }
         }
 
-        // Stage B: compute final TB-LR lines in Rust.
+        // Stage B (v2): compute final TB-LR lines in Rust.
         let maxH = maxHeight.isFinite ? Float(maxHeight) : Float.infinity
+        let maxW = maxWidth.isFinite ? Float(maxWidth) : Float.infinity
+        let ellipsisBytes = ellipsis.map { Array($0.utf8) } ?? []
         let layoutHandle: OpaquePointer? = extMetrics.withUnsafeBufferPointer { extBuf in
-            mgl_layout_lines(
-                shaped,
-                extBuf.baseAddress,
-                UInt(extBuf.count),
-                maxH,
-                Float(defaultStyle.fontSize),
-                Float(defaultStyle.lineHeightFactor),
-                Float(caretThickness)
-            )
+            ellipsisBytes.withUnsafeBufferPointer { ellBuf in
+                var cfg = MglLayoutConfigC(
+                    max_height: maxH,
+                    max_width: maxW,
+                    max_lines: UInt32(max(0, maxLines)),
+                    ellipsis_utf8: ellBuf.isEmpty ? nil : ellBuf.baseAddress,
+                    ellipsis_len: UInt(ellBuf.count),
+                    text_align: textAlign.rawValue,
+                    column_spacing: Float(max(0, columnSpacing)),
+                    paragraph_spacing: Float(max(0, paragraphSpacing)),
+                    letter_spacing: Float(letterSpacing),
+                    word_spacing: Float(wordSpacing),
+                    default_font_size: Float(defaultStyle.fontSize),
+                    default_line_height_factor: Float(defaultStyle.lineHeightFactor),
+                    caret_thickness: Float(caretThickness)
+                )
+                return mgl_layout_lines_v2(
+                    shaped,
+                    extBuf.baseAddress,
+                    UInt(extBuf.count),
+                    &cfg
+                )
+            }
         }
         guard let layoutPtr = layoutHandle else {
-            fatalError("mgl_layout_lines returned null")
+            fatalError("mgl_layout_lines_v2 returned null")
         }
 
         let view = mgl_layout_view(layoutPtr)
@@ -369,10 +429,108 @@ public enum MglLayoutCoordinator {
         let result = MglLayoutResult(
             width: CGFloat(view.width),
             height: CGFloat(view.height),
+            didExceedMaxLines: view.did_exceed_max_lines,
+            consumedByteEnd: Int(view.consumed_byte_end),
             lines: lines,
             spanStyles: styles
         )
         return MglLayoutSession(result: result, mapper: mapper, handle: layoutPtr)
+    }
+
+    /// Lightweight e-book chapter pagination returning contiguous UTF-8 byte page slices.
+    public static func paginate(
+        text: String,
+        style: MglTextStyle = MglTextStyle(),
+        pageWidth: CGFloat,
+        pageHeight: CGFloat,
+        columnSpacing: CGFloat = 0,
+        paragraphSpacing: CGFloat = 0
+    ) -> [MglPageSlice] {
+        MglFontRegistry.shared.markNativeInvoked()
+        let utf8Bytes = Array(text.utf8)
+        let famBytes = style.fontFamily.map { Array($0.utf8) } ?? []
+
+        let shapedHandle: OpaquePointer? = utf8Bytes.withUnsafeBufferPointer { textBuf in
+            famBytes.withUnsafeBufferPointer { famBuf in
+                var span = MglSpanInput(
+                    byte_start: 0,
+                    byte_end: UInt32(utf8Bytes.count),
+                    font_family_utf8: famBuf.isEmpty ? nil : famBuf.baseAddress,
+                    font_family_len: UInt(famBuf.count),
+                    font_id: 0,
+                    weight: style.weight,
+                    italic: style.italic,
+                    font_size: Float(style.fontSize),
+                    line_height_factor: Float(style.lineHeightFactor),
+                    inline_object_id: 0,
+                    inline_width: 0,
+                    inline_height: 0
+                )
+                return mgl_itemize_and_shape(textBuf.baseAddress, UInt(textBuf.count), &span, 1)
+            }
+        }
+        guard let shaped = shapedHandle else { return [] }
+        defer { mgl_shaped_free(shaped) }
+
+        let fbCount = Int(mgl_shaped_fallback_count(shaped))
+        var extMetrics: [MglExternalMetricC] = []
+        if fbCount > 0, let fbPtr = mgl_shaped_fallbacks_ptr(shaped) {
+            let fbBuf = UnsafeBufferPointer(start: fbPtr, count: fbCount)
+            extMetrics.reserveCapacity(fbCount)
+            for fb in fbBuf {
+                let slice = String(decoding: utf8Bytes[Int(fb.byte_start)..<Int(fb.byte_end)], as: UTF8.self)
+                let measured = measureFallback(text: slice, style: style, fontSize: CGFloat(fb.font_size))
+                let isUpright = fb.orientation == 1
+                extMetrics.append(
+                    MglExternalMetricC(
+                        fallback_id: fb.id,
+                        width: Float(isUpright ? measured.width : measured.height),
+                        height: Float(isUpright ? measured.height : measured.width)
+                    )
+                )
+            }
+        }
+
+        let pageList: OpaquePointer? = extMetrics.withUnsafeBufferPointer { extBuf in
+            var cfg = MglLayoutConfigC(
+                max_height: Float(pageHeight),
+                max_width: Float.infinity,
+                max_lines: 0,
+                ellipsis_utf8: nil,
+                ellipsis_len: 0,
+                text_align: MglVerticalTextAlign.start.rawValue,
+                column_spacing: Float(max(0, columnSpacing)),
+                paragraph_spacing: Float(max(0, paragraphSpacing)),
+                letter_spacing: 0,
+                word_spacing: 0,
+                default_font_size: Float(style.fontSize),
+                default_line_height_factor: Float(style.lineHeightFactor),
+                caret_thickness: 2.0
+            )
+            return mgl_paginate(
+                shaped,
+                extBuf.baseAddress,
+                UInt(extBuf.count),
+                Float(pageWidth),
+                Float(pageHeight),
+                &cfg
+            )
+        }
+        guard let list = pageList else { return [] }
+        defer { mgl_page_list_free(list) }
+
+        let count = Int(mgl_page_list_len(list))
+        guard count > 0, let ptr = mgl_page_list_ptr(list) else { return [] }
+        return UnsafeBufferPointer(start: ptr, count: count).map { p in
+            MglPageSlice(
+                pageIndex: Int(p.page_index),
+                byteStart: Int(p.byte_start),
+                byteEnd: Int(p.byte_end),
+                lineCount: Int(p.line_count),
+                width: CGFloat(p.width),
+                height: CGFloat(p.height)
+            )
+        }
     }
 
     private static func measureFallback(
@@ -461,6 +619,7 @@ public enum MglLayoutCoordinator {
                             orientation: ori,
                             refId: runC.ref_id,
                             fontSize: CGFloat(runC.font_size),
+                            centralSpineEm: CGFloat(runC.central_spine_em),
                             glyphs: glyphs,
                             fallback: kind == .fallback ? fallbacks[runC.ref_id] : nil
                         )

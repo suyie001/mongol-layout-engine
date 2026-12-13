@@ -40,9 +40,9 @@ fn encode_orientation(o: RunOrientation) -> f32 {
 /// Serializes `VerticalLayout` into a single compact `Vec<f32>` to avoid per-glyph JNI calls.
 ///
 /// Format:
-/// - Header (5 floats): `[width, height, lineCount, runCount, glyphCount]`
+/// - Header (7 floats): `[width, height, lineCount, runCount, glyphCount, didExceedMaxLines, consumedByteEnd]`
 /// - Lines (10 floats each): `[lineIndex, byteStart, byteEnd, rangeWithBreakEnd, x, width, height, centerBaselineX, runStart, runCount]`
-/// - Runs (13 floats each): `[byteStart, byteEnd, spanIndex, x, y, width, height, kind, orientation, refId, fontSize, glyphStart, glyphCount]`
+/// - Runs (14 floats each): `[byteStart, byteEnd, spanIndex, x, y, width, height, kind, orientation, refId, fontSize, centralSpineEm, glyphStart, glyphCount]`
 /// - Glyphs (8 floats each): `[glyphId, clusterStart, clusterEnd, x, y, advance, xOffset, yOffset]`
 pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
     let mut line_data = Vec::with_capacity(layout.lines.len() * 10);
@@ -54,13 +54,13 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
     for line in &layout.lines {
         let run_start = total_runs;
         for run in &line.runs {
-            let (kind, ori, ref_id, font_size, g_start, g_count) = match &run.kind {
+            let (kind, ori, ref_id, font_size, central_spine_em, g_start, g_count) = match &run.kind {
                 PositionedRunKind::Glyphs {
                     font_id,
                     font_size,
+                    central_spine_em,
                     orientation,
                     glyphs,
-                    ..
                 } => {
                     let gs = total_glyphs;
                     for g in glyphs {
@@ -81,6 +81,7 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
                         encode_orientation(*orientation),
                         *font_id as f32,
                         *font_size,
+                        *central_spine_em,
                         gs as f32,
                         glyphs.len() as f32,
                     )
@@ -94,16 +95,17 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
                     encode_orientation(*orientation),
                     *fallback_id as f32,
                     *font_size,
+                    0.40,
                     0.0,
                     0.0,
                 ),
                 PositionedRunKind::InlineObject { object_id } => {
-                    (2.0, 1.0, *object_id as f32, 0.0, 0.0, 0.0)
+                    (2.0, 1.0, *object_id as f32, 0.0, 0.40, 0.0, 0.0)
                 }
                 PositionedRunKind::Ellipsis {
                     font_size,
                     orientation,
-                } => (3.0, encode_orientation(*orientation), 0.0, *font_size, 0.0, 0.0),
+                } => (3.0, encode_orientation(*orientation), 0.0, *font_size, 0.40, 0.0, 0.0),
             };
 
             run_data.extend_from_slice(&[
@@ -118,6 +120,7 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
                 ori,
                 ref_id,
                 font_size,
+                central_spine_em,
                 g_start,
                 g_count,
             ]);
@@ -138,13 +141,15 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
         ]);
     }
 
-    let mut out = Vec::with_capacity(5 + line_data.len() + run_data.len() + glyph_data.len());
+    let mut out = Vec::with_capacity(7 + line_data.len() + run_data.len() + glyph_data.len());
     out.extend_from_slice(&[
         layout.width,
         layout.height,
         layout.lines.len() as f32,
         total_runs as f32,
         total_glyphs as f32,
+        if layout.did_exceed_max_lines { 1.0 } else { 0.0 },
+        layout.consumed_byte_end as f32,
     ]);
     out.extend_from_slice(&line_data);
     out.extend_from_slice(&run_data);
@@ -554,6 +559,72 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeE
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativePaginate<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    shaped_handle: jlong,
+    external_metrics: JFloatArray<'local>,
+    page_width: jfloat,
+    page_height: jfloat,
+    default_font_size: jfloat,
+    default_line_height_factor: jfloat,
+    column_spacing: jfloat,
+    paragraph_spacing: jfloat,
+) -> JFloatArray<'local> {
+    if shaped_handle == 0 {
+        return make_float_array(&mut env, &[]);
+    }
+    let shaped_ref = unsafe { &*(shaped_handle as *const JniShapedHandle) };
+    let mut ext = ExternalMetrics::new();
+    if let Ok(len) = env.get_array_length(&external_metrics) {
+        if len >= 3 {
+            let mut buf = vec![0.0f32; len as usize];
+            if env.get_float_array_region(&external_metrics, 0, &mut buf).is_ok() {
+                for chunk in buf.chunks_exact(3) {
+                    ext.insert(chunk[0] as u32, chunk[1], chunk[2]);
+                }
+            }
+        }
+    }
+    let config = LayoutConfig {
+        max_height: page_height,
+        column_spacing: column_spacing.max(0.0),
+        paragraph_spacing: paragraph_spacing.max(0.0),
+        default_font_size: if default_font_size > 0.0 {
+            default_font_size
+        } else {
+            16.0
+        },
+        default_line_height_factor: if default_line_height_factor > 0.0 {
+            default_line_height_factor
+        } else {
+            1.2
+        },
+        ..LayoutConfig::default()
+    };
+    let pages = mgl_core::paginate_shaped(
+        &shaped_ref.text,
+        &shaped_ref.shaped,
+        &ext,
+        page_width,
+        page_height,
+        &config,
+    );
+    let mut flat = Vec::with_capacity(pages.len() * 6);
+    for p in pages {
+        flat.extend_from_slice(&[
+            p.page_index as f32,
+            p.byte_start as f32,
+            p.byte_end as f32,
+            p.line_count as f32,
+            p.width,
+            p.height,
+        ]);
+    }
+    make_float_array(&mut env, &flat)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeFreeShaped(
     _env: JNIEnv,
     _class: JClass,
@@ -598,10 +669,12 @@ mod tests {
             &ExternalMetrics::new(),
         );
         let packed = pack_layout_snapshot(&layout);
-        assert!(packed.len() >= 5);
+        assert!(packed.len() >= 7);
         assert_eq!(packed[2] as usize, layout.lines.len());
         let total_runs: usize = layout.lines.iter().map(|l| l.runs.len()).sum();
         assert_eq!(packed[3] as usize, total_runs);
         assert!(packed[4] as usize > 10);
+        assert_eq!(packed[5], 0.0);
+        assert_eq!(packed[6] as usize, layout.consumed_byte_end);
     }
 }

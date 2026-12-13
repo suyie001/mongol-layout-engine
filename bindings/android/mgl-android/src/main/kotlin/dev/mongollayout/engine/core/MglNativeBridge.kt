@@ -59,6 +59,16 @@ object MglNativeBridge {
     ): Long
 
     @JvmStatic external fun nativeLayoutSnapshot(layoutHandle: Long): FloatArray
+    @JvmStatic external fun nativePaginate(
+        shapedHandle: Long,
+        externalMetrics: FloatArray,
+        pageWidth: Float,
+        pageHeight: Float,
+        defaultFontSize: Float,
+        defaultLineHeightFactor: Float,
+        columnSpacing: Float,
+        paragraphSpacing: Float,
+    ): FloatArray
     @JvmStatic external fun nativeHitTest(layoutHandle: Long, x: Float, y: Float): IntArray
     @JvmStatic external fun nativeCaretRect(layoutHandle: Long, byteOffset: Int): FloatArray
     @JvmStatic external fun nativeSelectionBoxes(layoutHandle: Long, startByte: Int, endByte: Int): FloatArray

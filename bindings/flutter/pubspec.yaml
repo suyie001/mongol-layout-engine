@@ -1,6 +1,6 @@
 name: mongol_layout_engine
 description: "Traditional Mongolian (TB-LR) layout engine powered by Rust and Flutter."
-version: 0.1.0
+version: 0.2.0
 homepage: https://github.com/suyie001/mongol-layout-engine
 
 environment:

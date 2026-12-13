@@ -601,24 +601,52 @@ fn shape_cluster_groups(
         groups[g_idx].byte_end = next_start;
     }
 
-    // Populate ShapedGlyph entries for each group.
+    // Populate ShapedGlyph entries for each group, suppressing font-baked diagnostic
+    // boxes/dotted-circles for default-ignorable Mongolian & joining control characters.
     let mut raw_idx = 0;
     for group in &mut groups {
         let raw_cluster = infos[raw_idx].cluster;
+        let local_start = group.byte_start.saturating_sub(global_base).min(subtext.len());
+        let local_end = group.byte_end.saturating_sub(global_base).min(subtext.len());
+        let cluster_str = &subtext[local_start..local_end];
+        let source_has_dotted_circle = cluster_str.contains('\u{25CC}');
+
         while raw_idx < infos.len() && infos[raw_idx].cluster == raw_cluster {
             let info = &infos[raw_idx];
             let pos = &positions[raw_idx];
-            if info.glyph_id == 0 {
+            let mut glyph_id = info.glyph_id;
+            let mut x_advance = (pos.x_advance as f32) * scale;
+            let mut y_advance = (pos.y_advance as f32) * scale;
+            let mut x_offset = (pos.x_offset as f32) * scale;
+            let mut y_offset = (pos.y_offset as f32) * scale;
+
+            let is_visible_control_box = record.visible_control_glyph_ids.contains(&glyph_id);
+            let is_synthetic_dotted_circle =
+                record.dotted_circle_glyph_id == Some(glyph_id) && !source_has_dotted_circle;
+
+            if (is_visible_control_box || is_synthetic_dotted_circle) && record.space_glyph_id != 0 {
+                glyph_id = record.space_glyph_id;
+                x_advance = if is_visible_control_box && cluster_str == "\u{202F}" {
+                    span.font_size * 0.25
+                } else {
+                    0.0
+                };
+                y_advance = 0.0;
+                x_offset = 0.0;
+                y_offset = 0.0;
+            }
+
+            if glyph_id == 0 {
                 group.has_notdef = true;
             }
             group.glyphs.push(ShapedGlyph {
-                glyph_id: info.glyph_id,
+                glyph_id,
                 cluster_start: group.byte_start,
                 cluster_end: group.byte_end,
-                x_advance: (pos.x_advance as f32) * scale,
-                y_advance: (pos.y_advance as f32) * scale,
-                x_offset: (pos.x_offset as f32) * scale,
-                y_offset: (pos.y_offset as f32) * scale,
+                x_advance,
+                y_advance,
+                x_offset,
+                y_offset,
                 unsafe_to_break: info.unsafe_to_break(),
             });
             raw_idx += 1;

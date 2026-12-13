@@ -239,7 +239,7 @@ fn encode_orientation(orientation: RunOrientation) -> u8 {
 /// Returns a static NUL-terminated UTF-8 version string for the `mgl_ffi` library.
 #[unsafe(no_mangle)]
 pub extern "C" fn mgl_version() -> *const c_char {
-    c"0.1.0".as_ptr()
+    c"0.2.0".as_ptr()
 }
 
 /// Registers an OpenType font from UTF-8 family name and raw font bytes.

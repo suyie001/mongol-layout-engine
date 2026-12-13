@@ -48,6 +48,16 @@ void main(List<String> args) async {
       'PATH': '$cargoDir:/opt/homebrew/bin:/usr/local/bin:$currentPath',
     };
 
+    // Configure Android NDK clang linker automatically when cross-compiling for Android.
+    if (targetOS == OS.android && rustTarget != null) {
+      _configureAndroidNdkEnv(
+        env: env,
+        rustTarget: rustTarget,
+        targetArch: targetArch,
+        apiLevel: codeConfig.android.targetNdkApi,
+      );
+    }
+
     final result = await Process.run(
       cargoExe,
       cargoArgs,
@@ -206,4 +216,84 @@ String _rustTargetTriple({
     };
   }
   throw UnsupportedError('Unsupported target OS: $targetOS');
+}
+
+void _configureAndroidNdkEnv({
+  required Map<String, String> env,
+  required String rustTarget,
+  required Architecture targetArch,
+  required int apiLevel,
+}) {
+  final tripleUpper = rustTarget.toUpperCase().replaceAll('-', '_');
+  final linkerEnvKey = 'CARGO_TARGET_${tripleUpper}_LINKER';
+  if ((env[linkerEnvKey] ?? '').isNotEmpty) {
+    return;
+  }
+
+  final ndkDir = _findAndroidNdkDir(env);
+  if (ndkDir == null) {
+    return;
+  }
+
+  final hostTag = Platform.isMacOS
+      ? 'darwin-x86_64'
+      : Platform.isLinux
+      ? 'linux-x86_64'
+      : 'windows-x86_64';
+  final binDir = Directory('${ndkDir.path}/toolchains/llvm/prebuilt/$hostTag/bin');
+  if (!binDir.existsSync()) {
+    return;
+  }
+
+  final clangPrefix = switch (targetArch) {
+    Architecture.arm64 => 'aarch64-linux-android',
+    Architecture.arm => 'armv7a-linux-androideabi',
+    Architecture.x64 => 'x86_64-linux-android',
+    Architecture.ia32 => 'i686-linux-android',
+    _ => throw UnsupportedError('Unsupported Android arch: $targetArch'),
+  };
+  final api = apiLevel < 21 ? 21 : apiLevel;
+  final ext = Platform.isWindows ? '.cmd' : '';
+  final clangPath = '${binDir.path}/$clangPrefix$api-clang$ext';
+  final arPath = '${binDir.path}/llvm-ar${Platform.isWindows ? '.exe' : ''}';
+
+  if (File(clangPath).existsSync()) {
+    env[linkerEnvKey] = clangPath;
+    final tripleLower = rustTarget.replaceAll('-', '_');
+    env['CC_$tripleLower'] = clangPath;
+  }
+  if (File(arPath).existsSync()) {
+    final tripleLower = rustTarget.replaceAll('-', '_');
+    env['AR_$tripleLower'] = arPath;
+  }
+}
+
+Directory? _findAndroidNdkDir(Map<String, String> env) {
+  for (final key in <String>['ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT', 'NDK_HOME']) {
+    final val = env[key];
+    if (val != null && val.isNotEmpty && Directory(val).existsSync()) {
+      return Directory(val);
+    }
+  }
+  final home = env['HOME'] ?? '';
+  final sdkCandidates = <String>[
+    if ((env['ANDROID_HOME'] ?? '').isNotEmpty) env['ANDROID_HOME']!,
+    if ((env['ANDROID_SDK_ROOT'] ?? '').isNotEmpty) env['ANDROID_SDK_ROOT']!,
+    if (home.isNotEmpty) '$home/Library/Android/sdk',
+    if (home.isNotEmpty) '$home/Android/Sdk',
+  ];
+  for (final sdk in sdkCandidates) {
+    final ndkRoot = Directory('$sdk/ndk');
+    if (!ndkRoot.existsSync()) continue;
+    final versions = ndkRoot
+        .listSync()
+        .whereType<Directory>()
+        .where((d) => Directory('${d.path}/toolchains/llvm').existsSync())
+        .toList()
+      ..sort((a, b) => b.path.compareTo(a.path));
+    if (versions.isNotEmpty) {
+      return versions.first;
+    }
+  }
+  return null;
 }

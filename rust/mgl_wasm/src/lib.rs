@@ -191,12 +191,70 @@ impl WasmMglEngine {
         id
     }
 
-    /// Returns packed flat layout snapshot (header + lines + runs + glyphs).
+    /// Returns packed flat layout snapshot (7-float header + lines + 14-float runs + glyphs).
     pub fn layout_snapshot(&self, layout_id: u32) -> Vec<f32> {
         let Some(layout) = self.layout_handles.get(&layout_id) else {
             return Vec::new();
         };
         pack_layout(layout)
+    }
+
+    /// Lightweight chapter pagination returning packed `[pageIndex, byteStart, byteEnd, lineCount, width, height]`
+    /// (6 floats per page) without materializing glyph buffers.
+    pub fn paginate(
+        &self,
+        shaped_id: u32,
+        ext_metrics: &[f32],
+        page_width: f32,
+        page_height: f32,
+        default_font_size: f32,
+        default_line_height_factor: f32,
+        column_spacing: f32,
+        paragraph_spacing: f32,
+    ) -> Vec<f32> {
+        let Some(entry) = self.shaped_handles.get(&shaped_id) else {
+            return Vec::new();
+        };
+        let mut ext = ExternalMetrics::new();
+        for chunk in ext_metrics.chunks_exact(3) {
+            ext.insert(chunk[0] as u32, chunk[1], chunk[2]);
+        }
+        let config = LayoutConfig {
+            max_height: page_height,
+            column_spacing: column_spacing.max(0.0),
+            paragraph_spacing: paragraph_spacing.max(0.0),
+            default_font_size: if default_font_size > 0.0 {
+                default_font_size
+            } else {
+                16.0
+            },
+            default_line_height_factor: if default_line_height_factor > 0.0 {
+                default_line_height_factor
+            } else {
+                1.2
+            },
+            ..LayoutConfig::default()
+        };
+        let pages = mgl_core::paginate_shaped(
+            &entry.text,
+            &entry.shaped,
+            &ext,
+            page_width,
+            page_height,
+            &config,
+        );
+        let mut out = Vec::with_capacity(pages.len() * 6);
+        for p in pages {
+            out.extend_from_slice(&[
+                p.page_index as f32,
+                p.byte_start as f32,
+                p.byte_end as f32,
+                p.line_count as f32,
+                p.width,
+                p.height,
+            ]);
+        }
+        out
     }
 
     pub fn hit_test(&self, layout_id: u32, x: f32, y: f32) -> Vec<u32> {
@@ -313,13 +371,13 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
     for line in &layout.lines {
         let run_start = total_runs;
         for run in &line.runs {
-            let (kind, ori, ref_id, font_size, g_start, g_count) = match &run.kind {
+            let (kind, ori, ref_id, font_size, central_spine_em, g_start, g_count) = match &run.kind {
                 PositionedRunKind::Glyphs {
                     font_id,
                     font_size,
+                    central_spine_em,
                     orientation,
                     glyphs,
-                    ..
                 } => {
                     let gs = total_glyphs;
                     for g in glyphs {
@@ -343,6 +401,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                         },
                         *font_id as f32,
                         *font_size,
+                        *central_spine_em,
                         gs as f32,
                         glyphs.len() as f32,
                     )
@@ -359,11 +418,12 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                     },
                     *fallback_id as f32,
                     *font_size,
+                    0.40,
                     0.0,
                     0.0,
                 ),
                 PositionedRunKind::InlineObject { object_id } => {
-                    (2.0, 1.0, *object_id as f32, 0.0, 0.0, 0.0)
+                    (2.0, 1.0, *object_id as f32, 0.0, 0.40, 0.0, 0.0)
                 }
                 PositionedRunKind::Ellipsis {
                     font_size,
@@ -376,6 +436,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                     },
                     0.0,
                     *font_size,
+                    0.40,
                     0.0,
                     0.0,
                 ),
@@ -393,6 +454,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                 ori,
                 ref_id,
                 font_size,
+                central_spine_em,
                 g_start,
                 g_count,
             ]);
@@ -413,13 +475,15 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
         ]);
     }
 
-    let mut out = Vec::with_capacity(5 + line_data.len() + run_data.len() + glyph_data.len());
+    let mut out = Vec::with_capacity(7 + line_data.len() + run_data.len() + glyph_data.len());
     out.extend_from_slice(&[
         layout.width,
         layout.height,
         layout.lines.len() as f32,
         total_runs as f32,
         total_glyphs as f32,
+        if layout.did_exceed_max_lines { 1.0 } else { 0.0 },
+        layout.consumed_byte_end as f32,
     ]);
     out.extend_from_slice(&line_data);
     out.extend_from_slice(&run_data);
@@ -461,8 +525,15 @@ mod tests {
         }
         let layout_id = engine.layout_lines(shaped_id, &ext, 160.0, 20.0, 1.2, 2.0);
         let snap = engine.layout_snapshot(layout_id);
-        assert!(snap.len() >= 5);
+        assert!(snap.len() >= 7);
         assert!(snap[2] >= 2.0);
+        assert_eq!(snap[6] as usize, text.len());
+
+        let pages = engine.paginate(shaped_id, &ext, 60.0, 160.0, 20.0, 1.2, 0.0, 0.0);
+        assert!(!pages.is_empty());
+        assert_eq!(pages.len() % 6, 0);
+        assert_eq!(pages[1] as usize, 0);
+        assert_eq!(pages[pages.len() - 4] as usize, text.len());
 
         let wb = engine.word_boundary(layout_id, 3);
         assert_eq!(&text[wb[0] as usize..wb[1] as usize], "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ");

@@ -6,7 +6,7 @@ pub mod segmenter;
 pub mod shaper;
 
 /// Semantic version of the `mgl_core` layout engine.
-pub const MGL_CORE_VERSION: &str = "0.1.0";
+pub const MGL_CORE_VERSION: &str = "0.2.0";
 
 pub use font_registry::{FontError, FontRecord, FontRegistry};
 pub use layout::{Affinity, HitTestResult, VerticalLayout};

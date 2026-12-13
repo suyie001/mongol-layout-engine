@@ -407,3 +407,65 @@ fn cjk_vertical_punctuation_rotates_brackets_and_dashes_while_keeping_ideographs
         }
     }
 }
+
+#[test]
+fn suppresses_visible_diagnostic_boxes_and_dotted_circles_for_control_chars() {
+    let reg = load_noto_mongolian();
+    let font_id = reg.default_font_id().expect("default font");
+
+    // 1. Standalone ZWNJ, ZWJ, MVS, FVS1..FVS4 should never render visible boxes or dotted circles.
+    let controls = "\u{200C}\u{200D}\u{180E}\u{180B}\u{180C}\u{180D}\u{180F}";
+    let (spans, runs) = segment_plain_text(controls, 20.0);
+    let shaped = shape_runs(controls, &spans, &runs, &reg);
+    for item in &shaped.items {
+        if let mgl_core::ShapedItem::Glyphs(run) = item {
+            for g in &run.glyphs {
+                assert_eq!(g.x_advance, 0.0, "standalone control char should be zero-width");
+                let outline = mgl_core::extract_outline(&reg, font_id, g.glyph_id)
+                    .expect("outline extraction");
+                assert!(
+                    outline.commands.is_empty(),
+                    "standalone control char must not draw visible box/circle (gid={})",
+                    g.glyph_id
+                );
+            }
+        }
+    }
+
+    // 2. Ineffective FVS1 after 'ᠮ' keeps 'ᠮ' visible while suppressing the dashed [1] box.
+    let ineffective = "ᠮ\u{180B}";
+    let (spans2, runs2) = segment_plain_text(ineffective, 20.0);
+    let shaped2 = shape_runs(ineffective, &spans2, &runs2, &reg);
+    let mut visible_count = 0;
+    for item in &shaped2.items {
+        if let mgl_core::ShapedItem::Glyphs(run) = item {
+            for g in &run.glyphs {
+                let outline = mgl_core::extract_outline(&reg, font_id, g.glyph_id).unwrap();
+                if !outline.commands.is_empty() {
+                    visible_count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(visible_count, 1, "only 'ᠮ' should be visible; ineffective FVS1 box suppressed");
+
+    // 3. Valid MVS sequence 'ᠨ\u{180E}ᠠ' still preserves narrow gap (mvs.narrow > 0 advance).
+    let valid_mvs = "ᠨ\u{180E}ᠠ";
+    let (spans3, runs3) = segment_plain_text(valid_mvs, 20.0);
+    let shaped3 = shape_runs(valid_mvs, &spans3, &runs3, &reg);
+    let mvs_glyph = shaped3
+        .items
+        .iter()
+        .find_map(|item| {
+            if let mgl_core::ShapedItem::Glyphs(run) = item {
+                run.glyphs.get(1)
+            } else {
+                None
+            }
+        })
+        .expect("mvs glyph");
+    assert!(
+        mvs_glyph.x_advance > 0.0,
+        "valid MVS before 'ᠠ' must keep its narrow gap advance"
+    );
+}

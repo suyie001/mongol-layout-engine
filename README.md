@@ -4,7 +4,9 @@
 
 ## 核心特性
 
-- **原生 TB-LR 竖排引擎（绝不 `RotatedBox` 整体旋转）**：列内自上而下（`+Y`）、多列自左向右（`+X`），支持 `U+202F`（NNBSP）词干与格后缀绑定、`U+180E`（MVS）、`FVS1–FVS4`（`U+180B–U+180D` / `U+180F`）与 `U+180A`（Nirugu）零劈裂。
+- **原生 TB-LR 竖排引擎（绝不 `RotatedBox` 整体旋转）**：列内自上而下（`+Y`）、多列自左向右（`+X`），支持 `U+202F`（NNBSP）词干与格后缀绑定、`U+180E`（MVS）、`FVS1–FVS4`（`U+180B–U+180D` / `U+180F`）与 `U+180A`（Nirugu）零劈裂，自动提取字体 `U+180A` 轮廓中轴（`central_spine_em`）实现多蒙文字体精准对齐。
+- **生产级排版与电子书分页（v0.2）**：支持 `VerticalTextAlign`（`start` / `center` / `end` / `justify`）、`maxLines` / `ellipsis`（`᠁`）截断、`columnSpacing` / `paragraphSpacing` / `letterSpacing` / `wordSpacing`、避头尾标点禁则、中蒙混排竖排标点旋转与 `vert` 特性、文字背景色/侧边下划线/中轴删除线、以及十万字级流式电子书分页（`MglPaginator`，~10 ms）。
+- **独立画布绘制器 `MglTextPainter`**：对标 Flutter `TextPainter`，支持在 `CustomPainter` 中直接测量、分页切片绘制（`startLine` / `endLine`）与命中测试。
 - **双引擎 `WritingMode` 零开销分流**：
   - `WritingMode.horizontalTb`（及非蒙文 `WritingMode.auto`）直接透传给 Flutter 原生 `Text` / `SelectableRegion` / `EditableText`，**完全不加载 Rust 动态库**。
   - `WritingMode.verticalLr` 进入 Rust 排版内核 + Flutter 矢量渲染与编辑外壳。
@@ -66,11 +68,51 @@ MglTextField(
 );
 ```
 
+### 4. 对齐、截断、装饰线与电子书分页（v0.2）
+
+```dart
+// 1) 居中 / 两端对齐、最大列数截断与侧边下划线 / 删除线
+MglText(
+  'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 《传统》 2026',
+  writingMode: WritingMode.verticalLr,
+  verticalTextAlign: VerticalTextAlign.justify,
+  maxLines: 3,
+  overflow: TextOverflow.ellipsis, // 自动使用蒙文省略号 '᠁'
+  columnSpacing: 4,
+  paragraphSpacing: 12,
+  style: const TextStyle(
+    fontFamily: 'MongolRegular',
+    fontSize: 20,
+    backgroundColor: Color(0xFFFEF3C7),
+    decoration: TextDecoration.underline, // 竖排右侧边下划线
+  ),
+);
+
+// 2) 十万字级电子书分页 + MglTextPainter 自定义画布绘制
+final pages = MglPaginator.paginate(
+  text: chapterText,
+  style: const TextStyle(fontFamily: 'MongolRegular', fontSize: 20),
+  pageSize: const Size(360, 560),
+  columnSpacing: 6,
+  paragraphSpacing: 14,
+);
+
+final painter = MglTextPainter(
+  text: TextSpan(
+    text: chapterText.substring(pages[0].utf16Start, pages[0].utf16End),
+    style: const TextStyle(fontFamily: 'MongolRegular', fontSize: 20),
+  ),
+  columnSpacing: 6,
+  paragraphSpacing: 14,
+)..layout(maxHeight: 560);
+painter.paint(canvas, Offset.zero);
+```
+
 ## 仓库结构（多端 Monorepo）
 
 ```text
 mongol-layout-engine/
-├── rust/                  # 共享 Rust 核心（mgl_core / mgl_ffi / 后续 mgl_jni / mgl_wasm）
+├── rust/                  # 共享 Rust 核心（mgl_core / mgl_ffi / mgl_jni / mgl_wasm）
 ├── assets/fonts/          # 共享测试基准字体（不随任何 SDK 本体强制打包）
 ├── scripts/               # 跨端构建脚本（XCFramework / Android JNI / WASM）
 └── bindings/
@@ -107,7 +149,8 @@ cargo build --release --manifest-path rust/Cargo.toml -p mgl_ffi
 | --- | --- |
 | 1,620 字中蒙英 Emoji 混排全量 `segment + shape + layout` | **2.39 ms**（`< 5 ms` 目标） |
 | 20 段落（1,350 字）单字符编辑增量重排（`ParagraphShapeCache`） | **0.11 ms**（59 命中 / 1 未命中） |
-| 单架构 Release 动态库（`libmgl_ffi.dylib`，`opt-level="z"` + LTO + strip） | **1.0 MB 未压缩 / ~536 KB gzip** |
+| 100,000+ 字长章节流式电子书分页（`paginate_text` / `MglPaginator`） | **~10 ms**（`< 50 ms` 目标） |
+| 单架构 Release 动态库（`libmgl_ffi.dylib`，`opt-level="z"` + LTO + strip） | **1.03 MB 未压缩 / ~544 KB gzip** |
 | 插件本体强制捆绑字体 | **0 KB**（零强制字体依赖） |
 | 横排模式（`WritingMode.horizontalTb`）FFI 加载开销 | **0（未加载动态库）** |
 

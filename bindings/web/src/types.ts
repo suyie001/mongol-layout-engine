@@ -26,10 +26,11 @@ export interface MglLayoutRun {
   y: number;
   width: number;
   height: number;
-  kind: 'glyphs' | 'fallback' | 'inline-object';
+  kind: 'glyphs' | 'fallback' | 'inline-object' | 'ellipsis';
   orientation: 'rotated' | 'upright';
   refId: number;
   fontSize: number;
+  centralSpineEm: number;
   glyphs: MglLayoutGlyph[];
   fallbackText?: string;
 }
@@ -49,7 +50,36 @@ export interface MglLayoutLine {
 export interface MglLayoutResult {
   width: number;
   height: number;
+  didExceedMaxLines: boolean;
+  consumedByteEnd: number;
   lines: MglLayoutLine[];
+}
+
+export interface MglPageSlice {
+  pageIndex: number;
+  byteStart: number;
+  byteEnd: number;
+  lineCount: number;
+  width: number;
+  height: number;
+}
+
+/** Unpacks the compact `Float32Array` produced by `WasmMglEngine.paginate`. */
+export function unpackPageSlices(raw: Float32Array): MglPageSlice[] {
+  const count = Math.floor(raw.length / 6);
+  const out: MglPageSlice[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const o = i * 6;
+    out[i] = {
+      pageIndex: raw[o] | 0,
+      byteStart: raw[o + 1] | 0,
+      byteEnd: raw[o + 2] | 0,
+      lineCount: raw[o + 3] | 0,
+      width: raw[o + 4],
+      height: raw[o + 5],
+    };
+  }
+  return out;
 }
 
 /** Unpacks the compact `Float32Array` produced by `WasmMglEngine.layout_snapshot`. */
@@ -57,16 +87,20 @@ export function unpackLayoutSnapshot(
   raw: Float32Array,
   fallbackTextById: Map<number, string>,
 ): MglLayoutResult {
-  if (raw.length < 5) return { width: 0, height: 0, lines: [] };
+  if (raw.length < 7) {
+    return { width: 0, height: 0, didExceedMaxLines: false, consumedByteEnd: 0, lines: [] };
+  }
   const width = raw[0];
   const height = raw[1];
   const lineCount = raw[2] | 0;
   const runCount = raw[3] | 0;
   const glyphCount = raw[4] | 0;
+  const didExceedMaxLines = raw[5] > 0.5;
+  const consumedByteEnd = raw[6] | 0;
 
-  const linesOffset = 5;
+  const linesOffset = 7;
   const runsOffset = linesOffset + lineCount * 10;
-  const glyphsOffset = runsOffset + runCount * 13;
+  const glyphsOffset = runsOffset + runCount * 14;
 
   const glyphs: MglLayoutGlyph[] = new Array(glyphCount);
   for (let gi = 0; gi < glyphCount; gi++) {
@@ -85,13 +119,21 @@ export function unpackLayoutSnapshot(
 
   const runs: MglLayoutRun[] = new Array(runCount);
   for (let ri = 0; ri < runCount; ri++) {
-    const o = runsOffset + ri * 13;
+    const o = runsOffset + ri * 14;
     const kindNum = raw[o + 7] | 0;
-    const kind = kindNum === 0 ? 'glyphs' : kindNum === 1 ? 'fallback' : 'inline-object';
+    const kind =
+      kindNum === 0
+        ? 'glyphs'
+        : kindNum === 1
+          ? 'fallback'
+          : kindNum === 2
+            ? 'inline-object'
+            : 'ellipsis';
     const orientation = (raw[o + 8] | 0) === 1 ? 'upright' : 'rotated';
     const refId = raw[o + 9] | 0;
-    const gStart = raw[o + 11] | 0;
-    const gCount = raw[o + 12] | 0;
+    const centralSpineEm = raw[o + 11];
+    const gStart = raw[o + 12] | 0;
+    const gCount = raw[o + 13] | 0;
 
     runs[ri] = {
       byteStart: raw[o] | 0,
@@ -105,6 +147,7 @@ export function unpackLayoutSnapshot(
       orientation,
       refId,
       fontSize: raw[o + 10],
+      centralSpineEm,
       glyphs: kind === 'glyphs' && gCount > 0 ? glyphs.slice(gStart, gStart + gCount) : [],
       fallbackText: kind === 'fallback' ? fallbackTextById.get(refId) : undefined,
     };
@@ -128,5 +171,5 @@ export function unpackLayoutSnapshot(
     };
   }
 
-  return { width, height, lines };
+  return { width, height, didExceedMaxLines, consumedByteEnd, lines };
 }
