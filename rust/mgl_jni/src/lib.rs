@@ -6,7 +6,8 @@ use jni::sys::{jboolean, jfloat, jint, jlong, jstring};
 use mgl_core::{
     Affinity, ExternalMetrics, FontRegistry, LayoutConfig, OutlineCommand, ParagraphShapeCache,
     PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput, VerticalLayout,
-    VerticalLineBreaker, extract_outline, segment, shape_runs_cached,
+    VerticalLineBreaker, VerticalTextAlign, extract_outline_with_weight, measure_size,
+    segment_with_options, shape_runs_cached,
 };
 
 static REGISTRY: OnceLock<RwLock<FontRegistry>> = OnceLock::new();
@@ -34,6 +35,7 @@ fn encode_orientation(o: RunOrientation) -> f32 {
     match o {
         RunOrientation::Rotated => 0.0,
         RunOrientation::Upright => 1.0,
+        RunOrientation::TateChuYoko => 2.0,
     }
 }
 
@@ -61,6 +63,7 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
                     central_spine_em,
                     orientation,
                     glyphs,
+                    ..
                 } => {
                     let gs = total_glyphs;
                     for g in glyphs {
@@ -307,6 +310,9 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeI
             1.2
         },
         inline_object: None,
+        language: None,
+        features: Vec::new(),
+        tate_chu_yoko: false,
     };
 
     let spans = [span];
@@ -314,7 +320,7 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeI
         let Ok(guard) = registry().read() else {
             return 0;
         };
-        let runs = segment(&text_owned, &spans);
+        let runs = segment_with_options(&text_owned, &spans, 0);
         let Ok(mut cache) = shape_cache().lock() else {
             return 0;
         };
@@ -509,7 +515,7 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeE
         let Ok(guard) = registry().read() else {
             return make_float_array(&mut env, &[0.0]);
         };
-        extract_outline(&guard, font_id.max(0) as u32, glyph_id.max(0) as u32)
+        extract_outline_with_weight(&guard, font_id.max(0) as u32, glyph_id.max(0) as u32, 400)
     };
 
     let Ok(outline) = extracted else {
@@ -622,6 +628,312 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeP
         ]);
     }
     make_float_array(&mut env, &flat)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeShapeCacheClear(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(mut cache) = shape_cache().lock() {
+        cache.clear();
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeShapeCacheSetCapacity(
+    _env: JNIEnv,
+    _class: JClass,
+    max_entries: jint,
+) {
+    if let Ok(mut cache) = shape_cache().lock() {
+        cache.set_capacity(max_entries.max(0) as usize);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeItemizeAndShapeV2(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+    font_family: JString,
+    weight: jint,
+    italic: jboolean,
+    font_size: jfloat,
+    line_height_factor: jfloat,
+    language: JString,
+    auto_tate_chu_yoko_digits: jint,
+) -> jlong {
+    let Ok(text_str) = env.get_string(&text) else {
+        return 0;
+    };
+    let text_owned: String = text_str.into();
+    let family_opt = if font_family.is_null() {
+        None
+    } else {
+        env.get_string(&font_family)
+            .ok()
+            .map(String::from)
+            .filter(|s| !s.is_empty())
+    };
+    let lang_opt = if language.is_null() {
+        None
+    } else {
+        env.get_string(&language)
+            .ok()
+            .map(String::from)
+            .filter(|s| !s.trim().is_empty())
+    };
+
+    let span = TextSpanInput {
+        byte_range: 0..text_owned.len(),
+        font_family: family_opt,
+        font_id: None,
+        weight: if weight <= 0 { 400 } else { weight as u16 },
+        italic: italic != 0,
+        font_size: if font_size > 0.0 { font_size } else { 16.0 },
+        line_height_factor: if line_height_factor > 0.0 {
+            line_height_factor
+        } else {
+            1.2
+        },
+        inline_object: None,
+        language: lang_opt,
+        features: Vec::new(),
+        tate_chu_yoko: false,
+    };
+
+    let spans = [span];
+    let shaped = {
+        let Ok(guard) = registry().read() else {
+            return 0;
+        };
+        let runs = segment_with_options(
+            &text_owned,
+            &spans,
+            auto_tate_chu_yoko_digits.clamp(0, 4) as u8,
+        );
+        let Ok(mut cache) = shape_cache().lock() else {
+            return 0;
+        };
+        shape_runs_cached(&text_owned, &spans, &runs, &guard, &mut cache).0
+    };
+
+    Box::into_raw(Box::new(JniShapedHandle {
+        text: text_owned,
+        shaped,
+    })) as jlong
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeLayoutLinesV2<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    shaped_handle: jlong,
+    external_metrics: JFloatArray<'local>,
+    max_height: jfloat,
+    max_width: jfloat,
+    max_lines: jint,
+    ellipsis: JString<'local>,
+    text_align: jint,
+    column_spacing: jfloat,
+    paragraph_spacing: jfloat,
+    first_line_indent: jfloat,
+    hanging_indent: jfloat,
+    tab_size: jfloat,
+    default_font_size: jfloat,
+    default_line_height_factor: jfloat,
+    caret_thickness: jfloat,
+) -> jlong {
+    if shaped_handle == 0 {
+        return 0;
+    }
+    let shaped_ref = unsafe { &*(shaped_handle as *const JniShapedHandle) };
+    let mut ext = ExternalMetrics::new();
+    if let Ok(len) = env.get_array_length(&external_metrics) {
+        if len >= 3 {
+            let mut buf = vec![0.0f32; len as usize];
+            if env.get_float_array_region(&external_metrics, 0, &mut buf).is_ok() {
+                for chunk in buf.chunks_exact(3) {
+                    ext.insert(chunk[0] as u32, chunk[1], chunk[2]);
+                }
+            }
+        }
+    }
+    let ellipsis_opt = if ellipsis.is_null() {
+        None
+    } else {
+        env.get_string(&ellipsis)
+            .ok()
+            .map(String::from)
+            .filter(|s| !s.is_empty())
+    };
+    let align = match text_align {
+        1 => VerticalTextAlign::Center,
+        2 => VerticalTextAlign::End,
+        3 => VerticalTextAlign::Justify,
+        _ => VerticalTextAlign::Start,
+    };
+    let config = LayoutConfig {
+        max_height,
+        max_width: if max_width > 0.0 {
+            max_width
+        } else {
+            f32::INFINITY
+        },
+        max_lines: if max_lines > 0 {
+            Some(max_lines as usize)
+        } else {
+            None
+        },
+        ellipsis: ellipsis_opt,
+        text_align: align,
+        column_spacing: column_spacing.max(0.0),
+        paragraph_spacing: paragraph_spacing.max(0.0),
+        first_line_indent: first_line_indent.max(0.0),
+        hanging_indent: hanging_indent.max(0.0),
+        tab_size: tab_size.max(0.0),
+        default_font_size: if default_font_size > 0.0 {
+            default_font_size
+        } else {
+            16.0
+        },
+        default_line_height_factor: if default_line_height_factor > 0.0 {
+            default_line_height_factor
+        } else {
+            1.2
+        },
+        caret_thickness: if caret_thickness > 0.0 {
+            caret_thickness
+        } else {
+            2.0
+        },
+        ..LayoutConfig::default()
+    };
+    let layout = VerticalLineBreaker::layout(&shaped_ref.text, &shaped_ref.shaped, &ext, &config);
+    Box::into_raw(Box::new(JniLayoutHandle { layout })) as jlong
+}
+
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeMeasureSize<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    shaped_handle: jlong,
+    external_metrics: JFloatArray<'local>,
+    max_height: jfloat,
+    max_width: jfloat,
+    max_lines: jint,
+    column_spacing: jfloat,
+    paragraph_spacing: jfloat,
+    default_font_size: jfloat,
+    default_line_height_factor: jfloat,
+) -> JFloatArray<'local> {
+    if shaped_handle == 0 {
+        return make_float_array(&mut env, &[0.0, 0.0]);
+    }
+    let shaped_ref = unsafe { &*(shaped_handle as *const JniShapedHandle) };
+    let mut ext = ExternalMetrics::new();
+    if let Ok(len) = env.get_array_length(&external_metrics) {
+        if len >= 3 {
+            let mut buf = vec![0.0f32; len as usize];
+            if env.get_float_array_region(&external_metrics, 0, &mut buf).is_ok() {
+                for chunk in buf.chunks_exact(3) {
+                    ext.insert(chunk[0] as u32, chunk[1], chunk[2]);
+                }
+            }
+        }
+    }
+    let config = LayoutConfig {
+        max_height,
+        max_width: if max_width > 0.0 {
+            max_width
+        } else {
+            f32::INFINITY
+        },
+        max_lines: if max_lines > 0 {
+            Some(max_lines as usize)
+        } else {
+            None
+        },
+        column_spacing: column_spacing.max(0.0),
+        paragraph_spacing: paragraph_spacing.max(0.0),
+        default_font_size: if default_font_size > 0.0 {
+            default_font_size
+        } else {
+            16.0
+        },
+        default_line_height_factor: if default_line_height_factor > 0.0 {
+            default_line_height_factor
+        } else {
+            1.2
+        },
+        ..LayoutConfig::default()
+    };
+    let sz = measure_size(&shaped_ref.text, &shaped_ref.shaped, &ext, &config);
+    make_float_array(&mut env, &[sz.width, sz.height])
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeExtractOutlineWithWeight<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    font_id: jint,
+    glyph_id: jint,
+    weight: jint,
+) -> JFloatArray<'local> {
+    let Ok(guard) = registry().read() else {
+        return make_float_array(&mut env, &[0.0]);
+    };
+    let Ok(outline) = extract_outline_with_weight(
+        &guard,
+        font_id.max(0) as u32,
+        glyph_id.max(0) as u32,
+        if weight <= 0 { 400 } else { weight as u16 },
+    ) else {
+        return make_float_array(&mut env, &[0.0]);
+    };
+
+    let mut verbs = Vec::with_capacity(outline.commands.len());
+    let mut coords = Vec::with_capacity(outline.commands.len() * 2);
+    for cmd in outline.commands {
+        match cmd {
+            OutlineCommand::MoveTo { x, y } => {
+                verbs.push(0.0);
+                coords.extend_from_slice(&[x, y]);
+            }
+            OutlineCommand::LineTo { x, y } => {
+                verbs.push(1.0);
+                coords.extend_from_slice(&[x, y]);
+            }
+            OutlineCommand::QuadTo { cx, cy, x, y } => {
+                verbs.push(2.0);
+                coords.extend_from_slice(&[cx, cy, x, y]);
+            }
+            OutlineCommand::CurveTo {
+                cx0,
+                cy0,
+                cx1,
+                cy1,
+                x,
+                y,
+            } => {
+                verbs.push(3.0);
+                coords.extend_from_slice(&[cx0, cy0, cx1, cy1, x, y]);
+            }
+            OutlineCommand::Close => {
+                verbs.push(4.0);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(3 + verbs.len() + coords.len());
+    out.push(1.0);
+    out.push(f32::from(outline.units_per_em));
+    out.push(verbs.len() as f32);
+    out.extend_from_slice(&verbs);
+    out.extend_from_slice(&coords);
+    make_float_array(&mut env, &out)
 }
 
 #[unsafe(no_mangle)]

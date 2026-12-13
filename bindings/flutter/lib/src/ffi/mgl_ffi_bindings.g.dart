@@ -136,6 +136,32 @@ external ffi.Pointer<MglShapedHandle> mgl_itemize_and_shape(
   int spans_len,
 );
 
+/// Stage A (v2): Segments and shapes UTF-8 text spans via `harfrust`, additionally recognizing
+/// standalone ASCII digit runs of length `1..=auto_tate_chu_yoko_digits` as upright horizontal
+/// Tate-chu-yoko (`orientation == 2`) runs when `auto_tate_chu_yoko_digits > 0`.
+///
+/// Must be freed with [`mgl_shaped_free`].
+///
+/// # Safety
+/// - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+/// - `spans` must be valid for `spans_len` [`MglSpanInput`] entries when `spans_len > 0`.
+@ffi.Native<
+  ffi.Pointer<MglShapedHandle> Function(
+    ffi.Pointer<ffi.Uint8>,
+    ffi.UintPtr,
+    ffi.Pointer<MglSpanInput>,
+    ffi.UintPtr,
+    ffi.Uint8,
+  )
+>()
+external ffi.Pointer<MglShapedHandle> mgl_itemize_and_shape_v2(
+  ffi.Pointer<ffi.Uint8> text_utf8,
+  int text_len,
+  ffi.Pointer<MglSpanInput> spans,
+  int spans_len,
+  int auto_tate_chu_yoko_digits,
+);
+
 /// Returns the number of fallback runs needing external measurement in `handle`.
 ///
 /// # Safety
@@ -376,7 +402,7 @@ external void mgl_rect_list_free(ffi.Pointer<MglRectListHandle> handle);
 @ffi.Native<ffi.Void Function(ffi.Pointer<MglLayoutHandle>)>()
 external void mgl_layout_free(ffi.Pointer<MglLayoutHandle> handle);
 
-/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)`.
+/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)` at default weight `400`.
 ///
 /// Must be freed with [`mgl_outline_free`].
 @ffi.Native<ffi.Pointer<MglOutlineHandle> Function(ffi.Uint32, ffi.Uint32)>()
@@ -385,12 +411,36 @@ external ffi.Pointer<MglOutlineHandle> mgl_extract_outline(
   int glyph_id,
 );
 
+/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)` at the requested
+/// Variable Font `wght` coordinate (`100..=900`).
+///
+/// Must be freed with [`mgl_outline_free`].
+@ffi.Native<
+  ffi.Pointer<MglOutlineHandle> Function(ffi.Uint32, ffi.Uint32, ffi.Uint16)
+>()
+external ffi.Pointer<MglOutlineHandle> mgl_extract_outline_with_weight(
+  int font_id,
+  int glyph_id,
+  int weight,
+);
+
 /// Returns a view of outline verbs and normalized coordinates owned by `handle`.
 ///
 /// # Safety
 /// `handle` must be null or a valid pointer returned by [`mgl_extract_outline`].
 @ffi.Native<MglOutlineViewC Function(ffi.Pointer<MglOutlineHandle>)>()
 external MglOutlineViewC mgl_outline_view(ffi.Pointer<MglOutlineHandle> handle);
+
+/// Clears the global [`ParagraphShapeCache`], immediately releasing cached shaping entries.
+@ffi.Native<ffi.Void Function()>()
+external void mgl_shape_cache_clear();
+
+/// Dynamically sets the maximum entry capacity of the global [`ParagraphShapeCache`].
+///
+/// Passing `0` disables caching and clears existing entries (recommended for memory-constrained
+/// environments such as iOS Keyboard Extensions: `32..=64` or `0` on memory warning).
+@ffi.Native<ffi.Void Function(ffi.UintPtr)>()
+external void mgl_shape_cache_set_capacity(int max_entries);
 
 /// Frees a [`MglOutlineHandle`] returned by [`mgl_extract_outline`].
 ///
@@ -444,6 +494,16 @@ final class MglSpanInput extends ffi.Struct {
 
   @ffi.Float()
   external double inline_height;
+
+  /// Optional UTF-8 OpenType/BCP-47 language tag (e.g. `"MNG"`, `"TOD"`, `"MCH"`, `"SIB"`).
+  external ffi.Pointer<ffi.Uint8> language_utf8;
+
+  @ffi.UintPtr()
+  external int language_len;
+
+  /// When `true`, renders this span horizontally upright inside a single vertical column (纵中横).
+  @ffi.Bool()
+  external bool tate_chu_yoko;
 }
 
 final class MglFallbackRunC extends ffi.Struct {
@@ -512,6 +572,15 @@ final class MglLayoutConfigC extends ffi.Struct {
 
   @ffi.Float()
   external double word_spacing;
+
+  @ffi.Float()
+  external double first_line_indent;
+
+  @ffi.Float()
+  external double hanging_indent;
+
+  @ffi.Float()
+  external double tab_size;
 
   @ffi.Float()
   external double default_font_size;
@@ -609,13 +678,17 @@ final class MglRunC extends ffi.Struct {
   @ffi.Uint8()
   external int kind;
 
-  /// `0 = Rotated`, `1 = Upright`.
+  /// `0 = Rotated`, `1 = Upright`, `2 = TateChuYoko`.
   @ffi.Uint8()
   external int orientation;
 
   /// `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
   @ffi.Uint32()
   external int ref_id;
+
+  /// Font weight (`100..=900`, used for Variable Font `wght` axis outline extraction).
+  @ffi.Uint16()
+  external int weight;
 
   @ffi.Float()
   external double font_size;

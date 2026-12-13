@@ -78,6 +78,20 @@ final class MglFfiBindings {
     int spans_len,
   ) => raw.mgl_itemize_and_shape(text_utf8, text_len, spans, spans_len);
 
+  ffi.Pointer<raw.MglShapedHandle> mgl_itemize_and_shape_v2(
+    ffi.Pointer<ffi.Uint8> text_utf8,
+    int text_len,
+    ffi.Pointer<raw.MglSpanInput> spans,
+    int spans_len,
+    int auto_tate_chu_yoko_digits,
+  ) => raw.mgl_itemize_and_shape_v2(
+    text_utf8,
+    text_len,
+    spans,
+    spans_len,
+    auto_tate_chu_yoko_digits,
+  );
+
   int mgl_shaped_fallback_count(ffi.Pointer<raw.MglShapedHandle> handle) =>
       raw.mgl_shaped_fallback_count(handle);
 
@@ -189,12 +203,23 @@ final class MglFfiBindings {
     int glyph_id,
   ) => raw.mgl_extract_outline(font_id, glyph_id);
 
+  ffi.Pointer<raw.MglOutlineHandle> mgl_extract_outline_with_weight(
+    int font_id,
+    int glyph_id,
+    int weight,
+  ) => raw.mgl_extract_outline_with_weight(font_id, glyph_id, weight);
+
   raw.MglOutlineViewC mgl_outline_view(
     ffi.Pointer<raw.MglOutlineHandle> handle,
   ) => raw.mgl_outline_view(handle);
 
   void mgl_outline_free(ffi.Pointer<raw.MglOutlineHandle> handle) =>
       raw.mgl_outline_free(handle);
+
+  void mgl_shape_cache_clear() => raw.mgl_shape_cache_clear();
+
+  void mgl_shape_cache_set_capacity(int max_entries) =>
+      raw.mgl_shape_cache_set_capacity(max_entries);
 }
 
 /// Lazy gatekeeper for the Rust `mgl_ffi` native asset.

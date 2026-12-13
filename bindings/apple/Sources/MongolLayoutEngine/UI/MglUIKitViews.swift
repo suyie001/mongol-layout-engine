@@ -7,6 +7,7 @@ open class MglLabel: UIView {
     public var text: String {
         didSet {
             if oldValue != text {
+                accessibilityLabel = text
                 invalidateLayout()
             }
         }
@@ -28,6 +29,9 @@ open class MglLabel: UIView {
         self.style = style
         super.init(frame: .zero)
         backgroundColor = .clear
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
+        accessibilityLabel = text
     }
 
     @available(*, unavailable)

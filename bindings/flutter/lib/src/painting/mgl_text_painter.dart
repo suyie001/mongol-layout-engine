@@ -26,6 +26,11 @@ final class MglTextPainter {
     this._paragraphSpacing = 0.0,
     this._letterSpacing = 0.0,
     this._wordSpacing = 0.0,
+    this._firstLineIndent = 0.0,
+    this._hangingIndent = 0.0,
+    this._tabSize = 0.0,
+    this._autoTateChuYokoDigits = 0,
+    this._language,
     GlyphPathCache? pathCache,
   }) : _defaultStyle = defaultStyle ?? const TextStyle(fontSize: 16.0),
        _pathCache = pathCache ?? GlyphPathCache.shared;
@@ -110,6 +115,46 @@ final class MglTextPainter {
     _markNeedsLayout();
   }
 
+  double _firstLineIndent;
+  double get firstLineIndent => _firstLineIndent;
+  set firstLineIndent(double value) {
+    if (_firstLineIndent == value) return;
+    _firstLineIndent = value;
+    _markNeedsLayout();
+  }
+
+  double _hangingIndent;
+  double get hangingIndent => _hangingIndent;
+  set hangingIndent(double value) {
+    if (_hangingIndent == value) return;
+    _hangingIndent = value;
+    _markNeedsLayout();
+  }
+
+  double _tabSize;
+  double get tabSize => _tabSize;
+  set tabSize(double value) {
+    if (_tabSize == value) return;
+    _tabSize = value;
+    _markNeedsLayout();
+  }
+
+  int _autoTateChuYokoDigits;
+  int get autoTateChuYokoDigits => _autoTateChuYokoDigits;
+  set autoTateChuYokoDigits(int value) {
+    if (_autoTateChuYokoDigits == value) return;
+    _autoTateChuYokoDigits = value;
+    _markNeedsLayout();
+  }
+
+  String? _language;
+  String? get language => _language;
+  set language(String? value) {
+    if (_language == value) return;
+    _language = value;
+    _markNeedsLayout();
+  }
+
   GlyphPathCache _pathCache;
   GlyphPathCache get pathCache => _pathCache;
   set pathCache(GlyphPathCache value) {
@@ -179,6 +224,11 @@ final class MglTextPainter {
       paragraphSpacing: _paragraphSpacing,
       letterSpacing: _letterSpacing,
       wordSpacing: _wordSpacing,
+      firstLineIndent: _firstLineIndent,
+      hangingIndent: _hangingIndent,
+      tabSize: _tabSize,
+      autoTateChuYokoDigits: _autoTateChuYokoDigits,
+      language: _language,
     );
     _session = session;
     _lastMaxHeight = maxHeight;

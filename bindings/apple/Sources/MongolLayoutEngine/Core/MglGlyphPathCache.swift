@@ -13,6 +13,7 @@ public final class MglGlyphPathCache: @unchecked Sendable {
     private struct Key: Hashable {
         let fontId: UInt32
         let glyphId: UInt32
+        let weight: UInt16
     }
 
     private enum Entry {
@@ -21,12 +22,12 @@ public final class MglGlyphPathCache: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let maxEntries: Int
+    private var maxEntries: Int
     private var entries: [Key: Entry] = [:]
     private var lruOrder: [Key] = []
 
     public init(maxEntries: Int = 4096) {
-        self.maxEntries = max(64, maxEntries)
+        self.maxEntries = max(0, maxEntries)
     }
 
     public var count: Int {
@@ -37,8 +38,8 @@ public final class MglGlyphPathCache: @unchecked Sendable {
 
     /// Returns the cached normalized 1-em `CGPath`, loading from Rust on miss.
     /// Returns `nil` for valid blank glyphs (e.g., whitespace).
-    public func path(fontId: UInt32, glyphId: UInt32) -> CGPath? {
-        let key = Key(fontId: fontId, glyphId: glyphId)
+    public func path(fontId: UInt32, glyphId: UInt32, weight: UInt16 = 400) -> CGPath? {
+        let key = Key(fontId: fontId, glyphId: glyphId, weight: weight)
         lock.lock()
         if let existing = entries[key] {
             lock.unlock()
@@ -49,17 +50,19 @@ public final class MglGlyphPathCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        guard let loaded = loadFromRust(fontId: fontId, glyphId: glyphId) else {
+        guard let loaded = loadFromRust(fontId: fontId, glyphId: glyphId, weight: weight) else {
             return nil
         }
 
         lock.lock()
-        if entries.count >= maxEntries, let oldest = lruOrder.first {
-            lruOrder.removeFirst()
-            entries.removeValue(forKey: oldest)
+        if maxEntries > 0 {
+            while entries.count >= maxEntries, let oldest = lruOrder.first {
+                lruOrder.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+            entries[key] = loaded
+            lruOrder.append(key)
         }
-        entries[key] = loaded
-        lruOrder.append(key)
         lock.unlock()
 
         switch loaded {
@@ -68,9 +71,12 @@ public final class MglGlyphPathCache: @unchecked Sendable {
         }
     }
 
-    private func loadFromRust(fontId: UInt32, glyphId: UInt32) -> Entry? {
+    private func loadFromRust(fontId: UInt32, glyphId: UInt32, weight: UInt16) -> Entry? {
         MglFontRegistry.shared.markNativeInvoked()
-        guard let handle = mgl_extract_outline(fontId, glyphId) else {
+        let maybeHandle = weight == 400
+            ? mgl_extract_outline(fontId, glyphId)
+            : mgl_extract_outline_with_weight(fontId, glyphId, weight)
+        guard let handle = maybeHandle else {
             return nil
         }
         defer { mgl_outline_free(handle) }
@@ -120,6 +126,24 @@ public final class MglGlyphPathCache: @unchecked Sendable {
         lock.lock()
         entries = entries.filter { $0.key.fontId != fontId }
         lruOrder.removeAll { $0.fontId == fontId }
+        lock.unlock()
+    }
+
+    /// Evicts oldest cached glyph outlines until at most `maxEntries` remain and updates the cap.
+    /// Pass `0` to clear immediately (e.g., on iOS Keyboard Extension `didReceiveMemoryWarning`).
+    public func trim(maxEntries newLimit: Int) {
+        let clamped = max(0, newLimit)
+        lock.lock()
+        maxEntries = clamped
+        if clamped == 0 {
+            entries.removeAll()
+            lruOrder.removeAll()
+        } else {
+            while entries.count > clamped, !lruOrder.isEmpty {
+                let oldest = lruOrder.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+        }
         lock.unlock()
     }
 

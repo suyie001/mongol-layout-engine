@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.util.AttributeSet
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import dev.mongollayout.engine.core.MglLayoutSession
 import dev.mongollayout.engine.core.MglTextStyle
 import dev.mongollayout.engine.core.VerticalLayoutCoordinator
@@ -20,9 +21,16 @@ open class MglTextView @JvmOverloads constructor(
         set(value) {
             if (field != value) {
                 field = value
+                contentDescription = value
                 invalidateLayout()
             }
         }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.text = text
+        info.contentDescription = text
+    }
 
     var textStyle: MglTextStyle = MglTextStyle()
         set(value) {

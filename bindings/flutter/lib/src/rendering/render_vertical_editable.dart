@@ -23,6 +23,9 @@ final class RenderVerticalEditable extends RenderBox {
     this._selectionColor = const Color(0x663B82F6),
     this._composingUnderlineColor = const Color(0xFF2563EB),
     this._readOnly = false,
+    this._isFocused = false,
+    this.onSemanticsSetSelection,
+    this.onSemanticsSetText,
     GlyphPathCache? pathCache,
   }) : _pathCache = pathCache ?? GlyphPathCache.shared;
 
@@ -37,6 +40,7 @@ final class RenderVerticalEditable extends RenderBox {
     } else {
       markNeedsPaint();
     }
+    markNeedsSemanticsUpdate();
   }
 
   TextStyle _style;
@@ -101,7 +105,22 @@ final class RenderVerticalEditable extends RenderBox {
     if (_readOnly == next) return;
     _readOnly = next;
     markNeedsPaint();
+    markNeedsSemanticsUpdate();
   }
+
+  bool _isFocused;
+  bool get isFocused => _isFocused;
+  set isFocused(bool next) {
+    if (_isFocused == next) return;
+    _isFocused = next;
+    markNeedsSemanticsUpdate();
+  }
+
+  /// Optional callback invoked when assistive technology (VoiceOver / TalkBack) updates selection.
+  ValueChanged<TextSelection>? onSemanticsSetSelection;
+
+  /// Optional callback invoked when assistive technology sets the text value.
+  ValueChanged<String>? onSemanticsSetText;
 
   GlyphPathCache _pathCache;
   GlyphPathCache get pathCache => _pathCache;
@@ -314,6 +333,52 @@ final class RenderVerticalEditable extends RenderBox {
     final session = _session;
     if (session == null) return utf16Offset;
     return session.moveCaretHorizontally(utf16Offset, columnDelta);
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..isSemanticBoundary = true
+      ..isTextField = true
+      ..isReadOnly = _readOnly
+      ..isFocused = _isFocused
+      ..value = _value.text
+      ..textSelection = _value.selection
+      ..textDirection = TextDirection.ltr;
+
+    if (onSemanticsSetSelection != null) {
+      config.onSetSelection = onSemanticsSetSelection;
+    }
+    if (!_readOnly && onSemanticsSetText != null) {
+      config.onSetText = onSemanticsSetText;
+    }
+    if (onSemanticsSetSelection != null) {
+      config.onMoveCursorForwardByCharacter = (bool extendSelection) {
+        final base = _value.selection.isValid ? _value.selection.baseOffset : 0;
+        final extent = _value.selection.isValid
+            ? _value.selection.extentOffset
+            : 0;
+        final next = moveCaretVertically(extent, 1);
+        onSemanticsSetSelection!(
+          extendSelection
+              ? TextSelection(baseOffset: base, extentOffset: next)
+              : TextSelection.collapsed(offset: next),
+        );
+      };
+      config.onMoveCursorBackwardByCharacter = (bool extendSelection) {
+        final base = _value.selection.isValid ? _value.selection.baseOffset : 0;
+        final extent = _value.selection.isValid
+            ? _value.selection.extentOffset
+            : 0;
+        final next = moveCaretVertically(extent, -1);
+        onSemanticsSetSelection!(
+          extendSelection
+              ? TextSelection(baseOffset: base, extentOffset: next)
+              : TextSelection.collapsed(offset: next),
+        );
+      };
+    }
   }
 
   @override

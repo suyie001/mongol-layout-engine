@@ -8,7 +8,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import java.io.Closeable
 
-enum class MglRunOrientation { ROTATED, UPRIGHT }
+enum class MglRunOrientation { ROTATED, UPRIGHT, TATE_CHU_YOKO }
 enum class MglRunKind { GLYPHS, FALLBACK, INLINE_OBJECT, ELLIPSIS }
 
 data class MglPageSlice(
@@ -339,7 +339,11 @@ object VerticalLayoutCoordinator {
                 2 -> MglRunKind.INLINE_OBJECT
                 else -> MglRunKind.ELLIPSIS
             }
-            val ori = if (raw[o + 8].toInt() == 1) MglRunOrientation.UPRIGHT else MglRunOrientation.ROTATED
+            val ori = when (raw[o + 8].toInt()) {
+                1 -> MglRunOrientation.UPRIGHT
+                2 -> MglRunOrientation.TATE_CHU_YOKO
+                else -> MglRunOrientation.ROTATED
+            }
             val refId = raw[o + 9].toInt()
             val centralSpineEm = raw[o + 11]
             val gStart = raw[o + 12].toInt()

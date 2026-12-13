@@ -13,7 +13,7 @@ import '../fonts/mgl_font_registry.dart';
 import 'utf8_utf16_mapper.dart';
 
 /// Orientation of a laid-out run within a TB-LR vertical column.
-enum MglRunOrientation { rotated, upright }
+enum MglRunOrientation { rotated, upright, tateChuYoko }
 
 /// Kind of run inside a [MglLayoutLine].
 enum MglRunKind { glyphs, fallback, inlineObject, ellipsis }
@@ -95,6 +95,7 @@ final class MglLayoutRun {
     required this.refId,
     required this.fontSize,
     required this.glyphs,
+    this.weight = 400,
     this.centralSpineEm = 0.40,
     this.fallbackParagraph,
   });
@@ -112,6 +113,9 @@ final class MglLayoutRun {
   /// `font_id` for [MglRunKind.glyphs], `fallback_id` for [MglRunKind.fallback],
   /// or 1-based widget index for [MglRunKind.inlineObject].
   final int refId;
+
+  /// Font weight (`100..=900`), forwarded to Variable Font `wght` outline extraction.
+  final int weight;
   final double fontSize;
 
   /// Dynamic vertical spine offset in em units computed from the font's Nirugu/metrics.
@@ -335,6 +339,11 @@ final class VerticalLayoutCoordinator {
     double paragraphSpacing = 0.0,
     double letterSpacing = 0.0,
     double wordSpacing = 0.0,
+    double firstLineIndent = 0.0,
+    double hangingIndent = 0.0,
+    double tabSize = 0.0,
+    int autoTateChuYokoDigits = 0,
+    String? language,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
     final session = createSession(
@@ -350,6 +359,11 @@ final class VerticalLayoutCoordinator {
       paragraphSpacing: paragraphSpacing,
       letterSpacing: letterSpacing,
       wordSpacing: wordSpacing,
+      firstLineIndent: firstLineIndent,
+      hangingIndent: hangingIndent,
+      tabSize: tabSize,
+      autoTateChuYokoDigits: autoTateChuYokoDigits,
+      language: language,
       widgetSpanSizes: widgetSpanSizes,
     );
     try {
@@ -374,6 +388,11 @@ final class VerticalLayoutCoordinator {
     double paragraphSpacing = 0.0,
     double letterSpacing = 0.0,
     double wordSpacing = 0.0,
+    double firstLineIndent = 0.0,
+    double hangingIndent = 0.0,
+    double tabSize = 0.0,
+    int autoTateChuYokoDigits = 0,
+    String? language,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
     final flat = _flattenInlineSpan(textSpan, defaultStyle, widgetSpanSizes);
@@ -402,6 +421,8 @@ final class VerticalLayoutCoordinator {
         defaultStyle: defaultStyle,
         defaultFontSize: defaultFontSize,
         lineHeightFactor: lineHeightFactor,
+        autoTateChuYokoDigits: autoTateChuYokoDigits,
+        language: language,
         allocBytes: allocBytes,
         nativeAllocations: nativeAllocations,
       );
@@ -416,6 +437,9 @@ final class VerticalLayoutCoordinator {
         paragraphSpacing: paragraphSpacing,
         letterSpacing: letterSpacing,
         wordSpacing: wordSpacing,
+        firstLineIndent: firstLineIndent,
+        hangingIndent: hangingIndent,
+        tabSize: tabSize,
         defaultFontSize: defaultFontSize,
         lineHeightFactor: lineHeightFactor,
         caretThickness: 2.0,
@@ -455,6 +479,11 @@ final class VerticalLayoutCoordinator {
     double paragraphSpacing = 0.0,
     double letterSpacing = 0.0,
     double wordSpacing = 0.0,
+    double firstLineIndent = 0.0,
+    double hangingIndent = 0.0,
+    double tabSize = 0.0,
+    int autoTateChuYokoDigits = 0,
+    String? language,
     double caretThickness = 2.0,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
@@ -489,6 +518,8 @@ final class VerticalLayoutCoordinator {
         defaultStyle: defaultStyle,
         defaultFontSize: defaultFontSize,
         lineHeightFactor: lineHeightFactor,
+        autoTateChuYokoDigits: autoTateChuYokoDigits,
+        language: language,
         allocBytes: allocBytes,
         nativeAllocations: nativeAllocations,
       );
@@ -504,6 +535,9 @@ final class VerticalLayoutCoordinator {
         paragraphSpacing: paragraphSpacing,
         letterSpacing: letterSpacing,
         wordSpacing: wordSpacing,
+        firstLineIndent: firstLineIndent,
+        hangingIndent: hangingIndent,
+        tabSize: tabSize,
         defaultFontSize: defaultFontSize,
         lineHeightFactor: lineHeightFactor,
         caretThickness: caretThickness,
@@ -573,6 +607,8 @@ final class VerticalLayoutCoordinator {
     required TextStyle defaultStyle,
     required double defaultFontSize,
     required double lineHeightFactor,
+    int autoTateChuYokoDigits = 0,
+    String? language,
     required Pointer<Uint8> Function(Uint8List) allocBytes,
     required List<Pointer<NativeType>> nativeAllocations,
   }) {
@@ -580,6 +616,17 @@ final class VerticalLayoutCoordinator {
     final spanCount = flatSpans.isEmpty ? 1 : flatSpans.length;
     final spansPtr = calloc<MglSpanInput>(spanCount);
     nativeAllocations.add(spansPtr);
+
+    Pointer<Uint8> encodeLang(TextStyle style, List<int> outLen) {
+      final tag = language ?? style.locale?.languageCode;
+      if (tag != null && tag.isNotEmpty) {
+        final bytes = Uint8List.fromList(utf8.encode(tag));
+        outLen[0] = bytes.length;
+        return allocBytes(bytes);
+      }
+      outLen[0] = 0;
+      return nullptr;
+    }
 
     if (flatSpans.isEmpty) {
       final s = spansPtr[0];
@@ -595,6 +642,10 @@ final class VerticalLayoutCoordinator {
       s.inline_object_id = 0;
       s.inline_width = 0.0;
       s.inline_height = 0.0;
+      final lenBox = <int>[0];
+      s.language_utf8 = encodeLang(defaultStyle, lenBox);
+      s.language_len = lenBox[0];
+      s.tate_chu_yoko = false;
     } else {
       for (var i = 0; i < flatSpans.length; i++) {
         final src = flatSpans[i];
@@ -622,15 +673,27 @@ final class VerticalLayoutCoordinator {
         dst.inline_object_id = src.inlineObjectId;
         dst.inline_width = src.inlineWidth;
         dst.inline_height = src.inlineHeight;
+        final lenBox = <int>[0];
+        dst.language_utf8 = encodeLang(src.style, lenBox);
+        dst.language_len = lenBox[0];
+        dst.tate_chu_yoko = false;
       }
     }
 
-    final shapedHandle = bindings.mgl_itemize_and_shape(
-      utf8Bytes.isEmpty ? nullptr : textPtr,
-      utf8Bytes.length,
-      spansPtr,
-      flatSpans.length,
-    );
+    final shapedHandle = autoTateChuYokoDigits > 0
+        ? bindings.mgl_itemize_and_shape_v2(
+            utf8Bytes.isEmpty ? nullptr : textPtr,
+            utf8Bytes.length,
+            spansPtr,
+            flatSpans.length,
+            autoTateChuYokoDigits.clamp(0, 4),
+          )
+        : bindings.mgl_itemize_and_shape(
+            utf8Bytes.isEmpty ? nullptr : textPtr,
+            utf8Bytes.length,
+            spansPtr,
+            flatSpans.length,
+          );
     if (shapedHandle == nullptr) {
       throw StateError('Rust mgl_itemize_and_shape returned null.');
     }
@@ -654,19 +717,19 @@ final class VerticalLayoutCoordinator {
             ? flatSpans[fb.span_index].style
             : defaultStyle;
 
-        final isUpright = fb.orientation == 1;
+        final isUprightOrTcy = fb.orientation == 1 || fb.orientation == 2;
         final paragraph = _fallbackCache.getOrCreate(
           text: sliceText,
           style: spanStyle,
           fontSize: fb.font_size,
           enableVerticalFeature:
-              isUpright && _isVerticalFormCjkPunctuation(sliceText),
+              fb.orientation == 1 && _isVerticalFormCjkPunctuation(sliceText),
         );
         fallbackParagraphs[fb.id] = paragraph;
 
         final metric = extPtr[i];
         metric.fallback_id = fb.id;
-        if (isUpright) {
+        if (isUprightOrTcy) {
           metric.width = paragraph.maxIntrinsicWidth;
           metric.height = paragraph.height;
         } else {
@@ -694,6 +757,9 @@ final class VerticalLayoutCoordinator {
     required double paragraphSpacing,
     required double letterSpacing,
     required double wordSpacing,
+    double firstLineIndent = 0.0,
+    double hangingIndent = 0.0,
+    double tabSize = 0.0,
     required double defaultFontSize,
     required double lineHeightFactor,
     required double caretThickness,
@@ -724,6 +790,9 @@ final class VerticalLayoutCoordinator {
     cfg.paragraph_spacing = paragraphSpacing;
     cfg.letter_spacing = letterSpacing;
     cfg.word_spacing = wordSpacing;
+    cfg.first_line_indent = firstLineIndent;
+    cfg.hanging_indent = hangingIndent;
+    cfg.tab_size = tabSize;
     cfg.default_font_size = defaultFontSize;
     cfg.default_line_height_factor = lineHeightFactor;
     cfg.caret_thickness = caretThickness;
@@ -754,9 +823,11 @@ final class VerticalLayoutCoordinator {
           3 => MglRunKind.ellipsis,
           _ => MglRunKind.inlineObject,
         };
-        final orientation = runC.orientation == 1
-            ? MglRunOrientation.upright
-            : MglRunOrientation.rotated;
+        final orientation = switch (runC.orientation) {
+          1 => MglRunOrientation.upright,
+          2 => MglRunOrientation.tateChuYoko,
+          _ => MglRunOrientation.rotated,
+        };
 
         final runGlyphs = <MglLayoutGlyph>[];
         if (kind == MglRunKind.glyphs &&
@@ -807,6 +878,7 @@ final class VerticalLayoutCoordinator {
             kind: kind,
             orientation: orientation,
             refId: runC.ref_id,
+            weight: runC.weight,
             fontSize: runC.font_size,
             centralSpineEm: runC.central_spine_em,
             glyphs: List<MglLayoutGlyph>.unmodifiable(runGlyphs),

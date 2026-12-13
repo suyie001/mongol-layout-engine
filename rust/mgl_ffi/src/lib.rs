@@ -6,8 +6,8 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use mgl_core::{
     Affinity, ExternalMetrics, FontRegistry, InlineObject, LayoutConfig, OutlineCommand,
     ParagraphShapeCache, PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput,
-    VerticalLayout, VerticalLineBreaker, VerticalTextAlign, extract_outline, measure_size,
-    paginate_shaped, segment, shape_runs_cached,
+    VerticalLayout, VerticalLineBreaker, VerticalTextAlign, extract_outline_with_weight,
+    measure_size, paginate_shaped, segment_with_options, shape_runs_cached,
 };
 
 static REGISTRY: OnceLock<RwLock<FontRegistry>> = OnceLock::new();
@@ -36,6 +36,11 @@ pub struct MglSpanInput {
     pub inline_object_id: u32,
     pub inline_width: f32,
     pub inline_height: f32,
+    /// Optional UTF-8 OpenType/BCP-47 language tag (e.g. `"MNG"`, `"TOD"`, `"MCH"`, `"SIB"`).
+    pub language_utf8: *const u8,
+    pub language_len: usize,
+    /// When `true`, renders this span horizontally upright inside a single vertical column (纵中横).
+    pub tate_chu_yoko: bool,
 }
 
 #[repr(C)]
@@ -92,10 +97,12 @@ pub struct MglRunC {
     pub height: f32,
     /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`, `3 = Ellipsis`.
     pub kind: u8,
-    /// `0 = Rotated`, `1 = Upright`.
+    /// `0 = Rotated`, `1 = Upright`, `2 = TateChuYoko`.
     pub orientation: u8,
     /// `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
     pub ref_id: u32,
+    /// Font weight (`100..=900`, used for Variable Font `wght` axis outline extraction).
+    pub weight: u16,
     pub font_size: f32,
     /// Dynamic vertical spine offset in em units (from font Nirugu/metrics; `0.40` default).
     pub central_spine_em: f32,
@@ -146,6 +153,9 @@ pub struct MglLayoutConfigC {
     pub paragraph_spacing: f32,
     pub letter_spacing: f32,
     pub word_spacing: f32,
+    pub first_line_indent: f32,
+    pub hanging_indent: f32,
+    pub tab_size: f32,
     pub default_font_size: f32,
     pub default_line_height_factor: f32,
     pub caret_thickness: f32,
@@ -233,6 +243,7 @@ fn encode_orientation(orientation: RunOrientation) -> u8 {
     match orientation {
         RunOrientation::Rotated => 0,
         RunOrientation::Upright => 1,
+        RunOrientation::TateChuYoko => 2,
     }
 }
 
@@ -434,6 +445,26 @@ pub unsafe extern "C" fn mgl_itemize_and_shape(
     spans: *const MglSpanInput,
     spans_len: usize,
 ) -> *mut MglShapedHandle {
+    unsafe { mgl_itemize_and_shape_v2(text_utf8, text_len, spans, spans_len, 0) }
+}
+
+/// Stage A (v2): Segments and shapes UTF-8 text spans via `harfrust`, additionally recognizing
+/// standalone ASCII digit runs of length `1..=auto_tate_chu_yoko_digits` as upright horizontal
+/// Tate-chu-yoko (`orientation == 2`) runs when `auto_tate_chu_yoko_digits > 0`.
+///
+/// Must be freed with [`mgl_shaped_free`].
+///
+/// # Safety
+/// - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+/// - `spans` must be valid for `spans_len` [`MglSpanInput`] entries when `spans_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_itemize_and_shape_v2(
+    text_utf8: *const u8,
+    text_len: usize,
+    spans: *const MglSpanInput,
+    spans_len: usize,
+    auto_tate_chu_yoko_digits: u8,
+) -> *mut MglShapedHandle {
     let text = if text_len == 0 || text_utf8.is_null() {
         String::new()
     } else {
@@ -455,6 +486,15 @@ pub unsafe extern "C" fn mgl_itemize_and_shape(
             let font_family = if !s.font_family_utf8.is_null() && s.font_family_len > 0 {
                 let fb = unsafe { slice::from_raw_parts(s.font_family_utf8, s.font_family_len) };
                 std::str::from_utf8(fb).ok().map(str::to_owned)
+            } else {
+                None
+            };
+            let language = if !s.language_utf8.is_null() && s.language_len > 0 {
+                let lb = unsafe { slice::from_raw_parts(s.language_utf8, s.language_len) };
+                std::str::from_utf8(lb)
+                    .ok()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(str::to_owned)
             } else {
                 None
             };
@@ -480,6 +520,9 @@ pub unsafe extern "C" fn mgl_itemize_and_shape(
                     1.2
                 },
                 inline_object,
+                language,
+                features: Vec::new(),
+                tate_chu_yoko: s.tate_chu_yoko,
             });
         }
         parsed
@@ -493,7 +536,7 @@ pub unsafe extern "C" fn mgl_itemize_and_shape(
         let Ok(guard) = registry().read() else {
             return ptr::null_mut();
         };
-        let runs = segment(&text, &rust_spans);
+        let runs = segment_with_options(&text, &rust_spans, auto_tate_chu_yoko_digits);
         let Ok(mut cache) = shape_cache().lock() else {
             return ptr::null_mut();
         };
@@ -612,6 +655,9 @@ fn decode_layout_config(cfg: &MglLayoutConfigC) -> LayoutConfig {
         paragraph_spacing: cfg.paragraph_spacing.max(0.0),
         letter_spacing: cfg.letter_spacing,
         word_spacing: cfg.word_spacing,
+        first_line_indent: cfg.first_line_indent.max(0.0),
+        hanging_indent: cfg.hanging_indent.max(0.0),
+        tab_size: cfg.tab_size.max(0.0),
         default_font_size: if cfg.default_font_size > 0.0 {
             cfg.default_font_size
         } else {
@@ -644,10 +690,11 @@ fn build_layout_handle(
     for line in &layout.lines {
         let run_start = runs_c.len() as u32;
         for run in &line.runs {
-            let (kind, orientation, ref_id, font_size, central_spine_em, glyph_start, glyph_count) =
+            let (kind, orientation, ref_id, weight, font_size, central_spine_em, glyph_start, glyph_count) =
                 match &run.kind {
                     PositionedRunKind::Glyphs {
                         font_id,
+                        weight,
                         font_size,
                         central_spine_em,
                         orientation,
@@ -670,6 +717,7 @@ fn build_layout_handle(
                             0u8,
                             encode_orientation(*orientation),
                             *font_id,
+                            *weight,
                             *font_size,
                             *central_spine_em,
                             g_start,
@@ -684,18 +732,19 @@ fn build_layout_handle(
                         1u8,
                         encode_orientation(*orientation),
                         *fallback_id,
+                        400u16,
                         *font_size,
                         0.40,
                         0,
                         0,
                     ),
                     PositionedRunKind::InlineObject { object_id } => {
-                        (2u8, 1u8, *object_id, 0.0, 0.40, 0, 0)
+                        (2u8, 1u8, *object_id, 400u16, 0.0, 0.40, 0, 0)
                     }
                     PositionedRunKind::Ellipsis {
                         font_size,
                         orientation,
-                    } => (3u8, encode_orientation(*orientation), 0, *font_size, 0.40, 0, 0),
+                    } => (3u8, encode_orientation(*orientation), 0, 400u16, *font_size, 0.40, 0, 0),
                 };
 
             runs_c.push(MglRunC {
@@ -709,6 +758,7 @@ fn build_layout_handle(
                 kind,
                 orientation,
                 ref_id,
+                weight,
                 font_size,
                 central_spine_em,
                 glyph_start,
@@ -1128,11 +1178,24 @@ pub unsafe extern "C" fn mgl_layout_free(handle: *mut MglLayoutHandle) {
     }
 }
 
-/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)`.
+/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)` at default weight `400`.
 ///
 /// Must be freed with [`mgl_outline_free`].
 #[unsafe(no_mangle)]
 pub extern "C" fn mgl_extract_outline(font_id: u32, glyph_id: u32) -> *mut MglOutlineHandle {
+    mgl_extract_outline_with_weight(font_id, glyph_id, 400)
+}
+
+/// Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)` at the requested
+/// Variable Font `wght` coordinate (`100..=900`).
+///
+/// Must be freed with [`mgl_outline_free`].
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_extract_outline_with_weight(
+    font_id: u32,
+    glyph_id: u32,
+    weight: u16,
+) -> *mut MglOutlineHandle {
     let extracted = {
         let Ok(guard) = registry().read() else {
             return Box::into_raw(Box::new(MglOutlineHandle {
@@ -1142,7 +1205,7 @@ pub extern "C" fn mgl_extract_outline(font_id: u32, glyph_id: u32) -> *mut MglOu
                 coords: Vec::new(),
             }));
         };
-        extract_outline(&guard, font_id, glyph_id)
+        extract_outline_with_weight(&guard, font_id, glyph_id, weight)
     };
 
     let handle = match extracted {
@@ -1242,6 +1305,25 @@ pub unsafe extern "C" fn mgl_outline_view(handle: *const MglOutlineHandle) -> Mg
     }
 }
 
+/// Clears the global [`ParagraphShapeCache`], immediately releasing cached shaping entries.
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_shape_cache_clear() {
+    if let Ok(mut cache) = shape_cache().lock() {
+        cache.clear();
+    }
+}
+
+/// Dynamically sets the maximum entry capacity of the global [`ParagraphShapeCache`].
+///
+/// Passing `0` disables caching and clears existing entries (recommended for memory-constrained
+/// environments such as iOS Keyboard Extensions: `32..=64` or `0` on memory warning).
+#[unsafe(no_mangle)]
+pub extern "C" fn mgl_shape_cache_set_capacity(max_entries: usize) {
+    if let Ok(mut cache) = shape_cache().lock() {
+        cache.set_capacity(max_entries);
+    }
+}
+
 /// Frees a [`MglOutlineHandle`] returned by [`mgl_extract_outline`].
 ///
 /// # Safety
@@ -1298,6 +1380,9 @@ mod tests {
             inline_object_id: 0,
             inline_width: 0.0,
             inline_height: 0.0,
+            language_utf8: ptr::null(),
+            language_len: 0,
+            tate_chu_yoko: false,
         };
 
         let shaped = unsafe { mgl_itemize_and_shape(text.as_ptr(), text.len(), &span, 1) };
@@ -1383,6 +1468,9 @@ mod tests {
             paragraph_spacing: 8.0,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            first_line_indent: 0.0,
+            hanging_indent: 0.0,
+            tab_size: 0.0,
             default_font_size: 20.0,
             default_line_height_factor: 1.2,
             caret_thickness: 2.0,
@@ -1424,5 +1512,29 @@ mod tests {
 
         assert_eq!(unsafe { mgl_font_unregister_family(fam.as_ptr(), fam.len()) }, 1);
         assert_eq!(mgl_font_count(), 0);
+    }
+
+    #[test]
+    fn ffi_shape_cache_clear_and_set_capacity_thread_safe() {
+        mgl_shape_cache_set_capacity(0);
+        assert_eq!(shape_cache().lock().unwrap().capacity(), 0);
+        assert!(shape_cache().lock().unwrap().is_empty());
+
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                std::thread::spawn(move || {
+                    for step in 0..16 {
+                        mgl_shape_cache_set_capacity(((i + step) % 4) * 16);
+                        mgl_shape_cache_clear();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("thread join");
+        }
+
+        mgl_shape_cache_set_capacity(512);
+        assert_eq!(shape_cache().lock().unwrap().capacity(), 512);
     }
 }

@@ -364,7 +364,9 @@ fn cjk_vertical_punctuation_rotates_brackets_and_dashes_while_keeping_ideographs
         let s = &text[fb.byte_range.clone()];
         match fb.orientation {
             mgl_core::RunOrientation::Rotated => rotated_chars.push(s),
-            mgl_core::RunOrientation::Upright => upright_chars.push(s),
+            mgl_core::RunOrientation::Upright | mgl_core::RunOrientation::TateChuYoko => {
+                upright_chars.push(s)
+            }
         }
     }
     assert_eq!(
@@ -468,4 +470,127 @@ fn suppresses_visible_diagnostic_boxes_and_dotted_circles_for_control_chars() {
         mvs_glyph.x_advance > 0.0,
         "valid MVS before 'ᠠ' must keep its narrow gap advance"
     );
+}
+
+#[test]
+fn v0_3_tate_chu_yoko_auto_digits_and_explicit_span() {
+    let reg = load_noto_mongolian();
+    let text = "2026年12月8日 第25页";
+    let spans = vec![mgl_core::TextSpanInput::plain(0..text.len(), 20.0)];
+    let runs = mgl_core::segment_with_options(text, &spans, 2);
+
+    let tcy_slices: Vec<&str> = runs
+        .iter()
+        .filter(|r| r.orientation == mgl_core::RunOrientation::TateChuYoko)
+        .map(|r| &text[r.byte_range.clone()])
+        .collect();
+    assert_eq!(tcy_slices, vec!["12", "8", "25"]);
+
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+    let mut ext = ExternalMetrics::new();
+    for fb in &shaped.fallback_runs {
+        ext.insert(fb.id, 22.0, 22.0);
+    }
+    let layout = VerticalLineBreaker::layout(
+        text,
+        &shaped,
+        &ext,
+        &LayoutConfig {
+            max_height: 400.0,
+            default_font_size: 20.0,
+            ..LayoutConfig::default()
+        },
+    );
+    let tcy_runs: Vec<&str> = layout.lines[0]
+        .runs
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                PositionedRunKind::Fallback {
+                    orientation: mgl_core::RunOrientation::TateChuYoko,
+                    ..
+                }
+            )
+        })
+        .map(|r| &text[r.byte_range.clone()])
+        .collect();
+    assert_eq!(tcy_runs, vec!["12", "8", "25"]);
+}
+
+#[test]
+fn v0_3_first_line_indent_hanging_indent_and_tab_stops() {
+    let reg = load_noto_mongolian();
+    let text = "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ ᠬᠦᠮᠦᠨ ᠪᠦᠷ\nᠠ\tᠪ";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+
+    let cfg = LayoutConfig {
+        max_height: 120.0,
+        first_line_indent: 40.0,
+        hanging_indent: 20.0,
+        tab_size: 80.0,
+        default_font_size: 20.0,
+        ..LayoutConfig::default()
+    };
+    let layout = VerticalLineBreaker::layout(text, &shaped, &ExternalMetrics::new(), &cfg);
+    assert!(layout.lines.len() >= 3, "expected wrapped para 1 + para 2");
+
+    // Paragraph 1 first column starts at first_line_indent = 40.0
+    assert!((layout.lines[0].runs[0].y - 40.0).abs() < 1e-3);
+    // Paragraph 1 soft-wrapped continuation column starts at hanging_indent = 20.0
+    assert!((layout.lines[1].runs[0].y - 20.0).abs() < 1e-3);
+
+    // Paragraph 2 (after \n) restarts at first_line_indent = 40.0, and '\t' snaps next glyph to 80.0!
+    let para2 = layout.lines.last().unwrap();
+    assert!((para2.runs[0].y - 40.0).abs() < 1e-3);
+    let b_glyph = para2
+        .runs
+        .iter()
+        .find_map(|r| {
+            if let PositionedRunKind::Glyphs { glyphs, .. } = &r.kind {
+                glyphs.iter().find(|g| &text[g.cluster_start..g.cluster_end] == "ᠪ")
+            } else {
+                None
+            }
+        })
+        .expect("glyph after tab");
+    assert!(
+        (b_glyph.y - 80.0).abs() < 1e-3,
+        "expected glyph after \\t to align to tab stop 80.0, got {}",
+        b_glyph.y
+    );
+
+    // measure_size must match full layout width/height with indents & tabs.
+    let measured = mgl_core::measure_size(text, &shaped, &ExternalMetrics::new(), &cfg);
+    assert!((measured.width - layout.width).abs() < 1e-2);
+}
+
+#[test]
+fn v0_3_opentype_language_features_and_weight_outline() {
+    let reg = load_noto_mongolian();
+    let font_id = reg.default_font_id().unwrap();
+    let text = "ᠮᠣᠩᠭᠣᠯ ᡐᡆᡑᡆ ᠮᠠᠨᠵᡠ";
+
+    for lang in ["MNG", "TOD", "MCH", "SIB"] {
+        let mut span = mgl_core::TextSpanInput::plain(0..text.len(), 20.0);
+        span.language = Some(lang.to_owned());
+        span.weight = 700;
+        span.features = vec![mgl_core::OpenTypeFeature::new(*b"calt", 1)];
+        let spans = [span];
+        let runs = mgl_core::segment(text, &spans);
+        let shaped = shape_runs(text, &spans, &runs, &reg);
+        let first_gid = shaped
+            .items
+            .iter()
+            .find_map(|i| match i {
+                mgl_core::ShapedItem::Glyphs(r) => r.glyphs.first().map(|g| g.glyph_id),
+                _ => None,
+            })
+            .expect("shaped glyph");
+        assert_ne!(first_gid, 0);
+        let outline = mgl_core::extract_outline_with_weight(&reg, font_id, first_gid, 700)
+            .expect("outline with weight");
+        assert!(!outline.commands.is_empty());
+    }
 }

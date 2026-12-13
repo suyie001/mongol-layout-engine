@@ -4,7 +4,7 @@ import 'dart:ui' as ui;
 
 import '../ffi/native_loader.dart';
 
-typedef _GlyphCacheKey = (int fontId, int glyphId);
+typedef _GlyphCacheKey = (int fontId, int glyphId, int weight);
 
 /// LRU cache mapping `(fontId, glyphId)` pairs to normalized 1-em [ui.Path] outlines
 /// extracted on demand from Rust via `skrifa`.
@@ -26,10 +26,10 @@ final class GlyphPathCache {
   /// Number of entries currently stored in the cache (including empty-glyph sentinels).
   int get length => _entries.length;
 
-  /// Returns the cached normalized 1-em [ui.Path] for `(fontId, glyphId)`, or loads
+  /// Returns the cached normalized 1-em [ui.Path] for `(fontId, glyphId, weight)`, or loads
   /// it from Rust on cache miss. Returns `null` for valid empty glyphs (e.g., space).
-  ui.Path? getOrLoad(int fontId, int glyphId) {
-    final key = (fontId, glyphId);
+  ui.Path? getOrLoad(int fontId, int glyphId, {int weight = 400}) {
+    final key = (fontId, glyphId, weight);
     final existing = _entries.remove(key);
     if (existing != null) {
       // Re-insert to mark as most recently used.
@@ -37,7 +37,7 @@ final class GlyphPathCache {
       return existing.path;
     }
 
-    final loaded = _loadFromRust(fontId, glyphId);
+    final loaded = _loadFromRust(fontId, glyphId, weight);
     if (loaded == null) {
       return null;
     }
@@ -48,9 +48,11 @@ final class GlyphPathCache {
     return loaded.path;
   }
 
-  _CachedOutline? _loadFromRust(int fontId, int glyphId) {
+  _CachedOutline? _loadFromRust(int fontId, int glyphId, int weight) {
     final bindings = MglNativeLoader.bindings;
-    final handle = bindings.mgl_extract_outline(fontId, glyphId);
+    final handle = weight == 400
+        ? bindings.mgl_extract_outline(fontId, glyphId)
+        : bindings.mgl_extract_outline_with_weight(fontId, glyphId, weight);
     if (handle == nullptr) {
       return null;
     }

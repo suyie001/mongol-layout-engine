@@ -245,6 +245,97 @@ void main() {
       matchesGoldenFile('goldens/mgl_v0_2_cjk_vertical_punctuation.png'),
     );
   });
+
+  testWidgets(
+    'v0.3 Tate-chu-yoko, indents, tab stops, language, and Semantics on MglText & MglTextField',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final controller = MglTextEditingController(
+        text: 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ',
+      );
+      addTearDown(controller.dispose);
+
+      const sample = '2026年12月8日\tᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ';
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 140,
+                height: 220,
+                child: MglText(
+                  sample,
+                  writingMode: WritingMode.verticalLr,
+                  firstLineIndent: 32.0,
+                  hangingIndent: 16.0,
+                  tabSize: 80.0,
+                  autoTateChuYokoDigits: 2,
+                  language: 'MNG',
+                  style: const TextStyle(
+                    fontFamily: 'NotoSansMongolian',
+                    fontSize: 20,
+                    color: Color(0xFF111111),
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 140,
+                height: 220,
+                child: MglTextField(
+                  controller: controller,
+                  writingMode: WritingMode.verticalLr,
+                  style: const TextStyle(
+                    fontFamily: 'NotoSansMongolian',
+                    fontSize: 20,
+                    color: Color(0xFF111111),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify MglText semantics label is exposed to VoiceOver/TalkBack.
+      expect(find.bySemanticsLabel(sample), findsOneWidget);
+
+      // Verify MglTextField semantics node reports textField + value.
+      final editableLeafFinder = find.descendant(
+        of: find.byType(MglTextField),
+        matching: find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == 'MglVerticalEditableLeaf',
+        ),
+      );
+      final editableNode = tester.getSemantics(editableLeafFinder);
+      expect(editableNode.value, controller.text);
+      expect(editableNode.flagsCollection.isTextField, isTrue);
+
+      // Verify MglTextPainter surfaces Tate-chu-yoko orientation & firstLineIndent.
+      final painter = MglTextPainter(
+        text: const TextSpan(
+          text: '12月8日',
+          style: TextStyle(fontFamily: 'NotoSansMongolian', fontSize: 20),
+        ),
+        defaultStyle: const TextStyle(
+          fontFamily: 'NotoSansMongolian',
+          fontSize: 20,
+        ),
+        firstLineIndent: 24.0,
+        autoTateChuYokoDigits: 2,
+      )..layout(maxHeight: 240);
+      addTearDown(painter.dispose);
+      expect(painter.lines.first.runs.first.y, closeTo(24.0, 0.01));
+      expect(
+        painter.lines.first.runs.any(
+          (r) => r.orientation == MglRunOrientation.tateChuYoko,
+        ),
+        isTrue,
+      );
+      semantics.dispose();
+    },
+  );
 }
 
 class _TestReaderPage extends StatefulWidget {

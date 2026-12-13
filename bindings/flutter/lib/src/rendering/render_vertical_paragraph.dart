@@ -30,6 +30,11 @@ final class RenderVerticalParagraph extends RenderBox
     this._paragraphSpacing = 0.0,
     this._letterSpacing = 0.0,
     this._wordSpacing = 0.0,
+    this._firstLineIndent = 0.0,
+    this._hangingIndent = 0.0,
+    this._tabSize = 0.0,
+    this._autoTateChuYokoDigits = 0,
+    this._language,
     GlyphPathCache? pathCache,
   }) : _pathCache = pathCache ?? GlyphPathCache.shared;
 
@@ -113,6 +118,46 @@ final class RenderVerticalParagraph extends RenderBox
     _invalidateLayout();
   }
 
+  double _firstLineIndent;
+  double get firstLineIndent => _firstLineIndent;
+  set firstLineIndent(double value) {
+    if (_firstLineIndent == value) return;
+    _firstLineIndent = value;
+    _invalidateLayout();
+  }
+
+  double _hangingIndent;
+  double get hangingIndent => _hangingIndent;
+  set hangingIndent(double value) {
+    if (_hangingIndent == value) return;
+    _hangingIndent = value;
+    _invalidateLayout();
+  }
+
+  double _tabSize;
+  double get tabSize => _tabSize;
+  set tabSize(double value) {
+    if (_tabSize == value) return;
+    _tabSize = value;
+    _invalidateLayout();
+  }
+
+  int _autoTateChuYokoDigits;
+  int get autoTateChuYokoDigits => _autoTateChuYokoDigits;
+  set autoTateChuYokoDigits(int value) {
+    if (_autoTateChuYokoDigits == value) return;
+    _autoTateChuYokoDigits = value;
+    _invalidateLayout();
+  }
+
+  String? _language;
+  String? get language => _language;
+  set language(String? value) {
+    if (_language == value) return;
+    _language = value;
+    _invalidateLayout();
+  }
+
   GlyphPathCache _pathCache;
   GlyphPathCache get pathCache => _pathCache;
   set pathCache(GlyphPathCache value) {
@@ -182,6 +227,11 @@ final class RenderVerticalParagraph extends RenderBox
       paragraphSpacing: _paragraphSpacing,
       letterSpacing: _letterSpacing,
       wordSpacing: _wordSpacing,
+      firstLineIndent: _firstLineIndent,
+      hangingIndent: _hangingIndent,
+      tabSize: _tabSize,
+      autoTateChuYokoDigits: _autoTateChuYokoDigits,
+      language: _language,
       widgetSpanSizes: childSizes,
     );
     _layoutResult = result;
@@ -271,6 +321,11 @@ final class RenderVerticalParagraph extends RenderBox
       paragraphSpacing: _paragraphSpacing,
       letterSpacing: _letterSpacing,
       wordSpacing: _wordSpacing,
+      firstLineIndent: _firstLineIndent,
+      hangingIndent: _hangingIndent,
+      tabSize: _tabSize,
+      autoTateChuYokoDigits: _autoTateChuYokoDigits,
+      language: _language,
       widgetSpanSizes: childSizes,
     );
   }
@@ -305,6 +360,17 @@ final class RenderVerticalParagraph extends RenderBox
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
     return defaultHitTestChildren(result, position: position);
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    final plain = _text.toPlainText(includePlaceholders: false);
+    if (plain.isNotEmpty) {
+      config
+        ..label = plain
+        ..textDirection = TextDirection.ltr;
+    }
   }
 
   @override
@@ -351,7 +417,11 @@ ui.Picture recordVerticalLinePicture({
         final fontSize = run.fontSize;
         final spineShift = run.centralSpineEm * fontSize;
         for (final g in run.glyphs) {
-          final path = pathCache.getOrLoad(run.refId, g.glyphId);
+          final path = pathCache.getOrLoad(
+            run.refId,
+            g.glyphId,
+            weight: run.weight,
+          );
           if (path == null) {
             continue;
           }
@@ -373,6 +443,20 @@ ui.Picture recordVerticalLinePicture({
         }
         if (run.orientation == MglRunOrientation.upright) {
           canvas.drawParagraph(paragraph, Offset(run.x, run.y));
+        } else if (run.orientation == MglRunOrientation.tateChuYoko) {
+          final naturalW = paragraph.maxIntrinsicWidth;
+          final scaleX = (naturalW > run.width && naturalW > 0.0)
+              ? (run.width / naturalW)
+              : 1.0;
+          final drawW = naturalW * scaleX;
+          final dx = line.centerBaselineX - drawW * 0.5;
+          canvas.save();
+          canvas.translate(dx, run.y);
+          if (scaleX < 1.0) {
+            canvas.scale(scaleX, 1.0);
+          }
+          canvas.drawParagraph(paragraph, Offset.zero);
+          canvas.restore();
         } else {
           canvas.save();
           canvas.translate(run.x + run.width, run.y);

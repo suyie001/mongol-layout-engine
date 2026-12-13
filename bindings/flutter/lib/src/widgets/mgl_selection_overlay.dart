@@ -302,6 +302,9 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
     required this.selectionColor,
     required this.composingUnderlineColor,
     required this.readOnly,
+    this.isFocused = false,
+    this.onSemanticsSetSelection,
+    this.onSemanticsSetText,
   });
 
   final TextEditingValue value;
@@ -313,6 +316,9 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
   final Color selectionColor;
   final Color composingUnderlineColor;
   final bool readOnly;
+  final bool isFocused;
+  final ValueChanged<TextSelection>? onSemanticsSetSelection;
+  final ValueChanged<String>? onSemanticsSetText;
 
   @override
   RenderVerticalEditable createRenderObject(BuildContext context) {
@@ -326,6 +332,9 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
       selectionColor: selectionColor,
       composingUnderlineColor: composingUnderlineColor,
       readOnly: readOnly,
+      isFocused: isFocused,
+      onSemanticsSetSelection: onSemanticsSetSelection,
+      onSemanticsSetText: onSemanticsSetText,
     );
   }
 
@@ -343,6 +352,9 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
       ..showCursor = showCursor
       ..selectionColor = selectionColor
       ..composingUnderlineColor = composingUnderlineColor
-      ..readOnly = readOnly;
+      ..readOnly = readOnly
+      ..isFocused = isFocused
+      ..onSemanticsSetSelection = onSemanticsSetSelection
+      ..onSemanticsSetText = onSemanticsSetText;
   }
 }

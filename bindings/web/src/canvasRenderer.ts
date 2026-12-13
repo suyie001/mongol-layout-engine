@@ -111,6 +111,13 @@ export function drawVerticalLayout(
         ctx.textBaseline = 'top';
         if (run.orientation === 'upright') {
           ctx.fillText(run.fallbackText, run.x, run.y);
+        } else if (run.orientation === 'tate-chu-yoko') {
+          const measuredW = ctx.measureText(run.fallbackText).width || run.width;
+          const scaleX = measuredW > run.width && measuredW > 0 ? run.width / measuredW : 1;
+          const dx = line.centerBaselineX - (measuredW * scaleX) * 0.5;
+          ctx.translate(dx, run.y);
+          if (scaleX < 1) ctx.scale(scaleX, 1);
+          ctx.fillText(run.fallbackText, 0, 0);
         } else {
           ctx.translate(run.x + run.width, run.y);
           ctx.rotate(Math.PI / 2);

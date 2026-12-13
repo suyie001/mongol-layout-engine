@@ -2,12 +2,26 @@ package dev.mongollayout.engine.view
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import dev.mongollayout.engine.core.MglGlyphPathCache
 import dev.mongollayout.engine.core.MglLayoutSession
 import dev.mongollayout.engine.core.MglRunKind
 import dev.mongollayout.engine.core.MglRunOrientation
 import dev.mongollayout.engine.core.MglTextStyle
+
+enum class MglDiagnosticStyle { WAVY, DOTTED, SOLID_SIDE }
+
+data class MglDiagnosticRange(
+    val startUtf16: Int,
+    val endUtf16: Int,
+    val style: MglDiagnosticStyle,
+    val color: Int,
+    val strokeWidthPx: Float = 3f,
+    val isLeftEdge: Boolean = false,
+)
 
 /**
  * Shared `android.graphics.Canvas` renderer for [MglTextView] and [MglEditText].
@@ -20,6 +34,7 @@ object MglCanvasRenderer {
         val selectionEnd: Int = 0,
         val composingStart: Int = -1,
         val composingEnd: Int = -1,
+        val diagnostics: List<MglDiagnosticRange> = emptyList(),
         val showCaret: Boolean = false,
         val selectionColor: Int = Color.parseColor("#553B82F6"),
         val caretColor: Int = Color.parseColor("#1D4ED8"),
@@ -80,6 +95,13 @@ object MglCanvasRenderer {
                         if (run.orientation == MglRunOrientation.UPRIGHT) {
                             canvas.translate(run.x, run.y)
                             sl.draw(canvas)
+                        } else if (run.orientation == MglRunOrientation.TATE_CHU_YOKO) {
+                            val naturalW = sl.width.toFloat().coerceAtLeast(1f)
+                            val scaleX = if (naturalW > run.width) run.width / naturalW else 1f
+                            val dx = line.centerBaselineX - (naturalW * scaleX) * 0.5f
+                            canvas.translate(dx, run.y)
+                            if (scaleX < 1f) canvas.scale(scaleX, 1f)
+                            sl.draw(canvas)
                         } else {
                             canvas.translate(run.x + run.width, run.y)
                             canvas.rotate(90f)
@@ -106,6 +128,11 @@ object MglCanvasRenderer {
             }
         }
 
+        // 3b. Vertical side-edge diagnostic decorations (wavy / dotted / solid).
+        if (state.diagnostics.isNotEmpty()) {
+            drawDiagnostics(session, state.diagnostics, canvas)
+        }
+
         // 4. Horizontal short-bar caret.
         if (state.showCaret && state.selectionStart == state.selectionEnd) {
             val caret = session.caretRect(state.selectionStart)
@@ -114,6 +141,56 @@ object MglCanvasRenderer {
                 this.style = Paint.Style.FILL
             }
             canvas.drawRect(caret, caretPaint)
+        }
+    }
+
+    private fun drawDiagnostics(
+        session: MglLayoutSession,
+        diagnostics: List<MglDiagnosticRange>,
+        canvas: Canvas,
+    ) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val wavePath = Path()
+        for (diag in diagnostics) {
+            if (diag.endUtf16 <= diag.startUtf16) continue
+            paint.color = diag.color
+            paint.strokeWidth = diag.strokeWidthPx
+            paint.pathEffect = if (diag.style == MglDiagnosticStyle.DOTTED) {
+                DashPathEffect(floatArrayOf(5f, 6f), 0f)
+            } else {
+                null
+            }
+            for (rect in session.selectionBoxes(diag.startUtf16, diag.endUtf16)) {
+                if (rect.height() <= 0.5f) continue
+                val edgeOffset = maxOf(3f, diag.strokeWidthPx)
+                val baseX = if (diag.isLeftEdge) rect.left + edgeOffset else rect.right - edgeOffset
+                when (diag.style) {
+                    MglDiagnosticStyle.SOLID_SIDE, MglDiagnosticStyle.DOTTED -> {
+                        canvas.drawLine(baseX, rect.top, baseX, rect.bottom, paint)
+                    }
+                    MglDiagnosticStyle.WAVY -> {
+                        wavePath.reset()
+                        val amplitude = 3.5f
+                        val halfWave = 5.0f
+                        var y = rect.top
+                        var dir = 1f
+                        wavePath.moveTo(baseX, y)
+                        while (y < rect.bottom) {
+                            val nextY = minOf(y + halfWave, rect.bottom)
+                            val midY = (y + nextY) * 0.5f
+                            val amp = amplitude * ((nextY - y) / halfWave)
+                            wavePath.quadTo(baseX + dir * amp, midY, baseX, nextY)
+                            y = nextY
+                            dir = -dir
+                        }
+                        canvas.drawPath(wavePath, paint)
+                    }
+                }
+            }
         }
     }
 }

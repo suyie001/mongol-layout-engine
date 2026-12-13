@@ -8,23 +8,27 @@ import android.util.LruCache
  * outlines extracted on demand from Rust via `skrifa`.
  */
 class MglGlyphPathCache(maxEntries: Int = 4096) {
-    private data class Key(val fontId: Int, val glyphId: Int)
+    private data class Key(val fontId: Int, val glyphId: Int, val weight: Int)
     private sealed interface Entry {
         data class Outline(val path: Path) : Entry
         data object Empty : Entry
     }
 
-    private val cache = LruCache<Key, Entry>(maxEntries)
+    private val cache = LruCache<Key, Entry>(maxEntries.coerceAtLeast(1))
 
-    fun getOrLoad(fontId: Int, glyphId: Int): Path? {
-        val key = Key(fontId, glyphId)
+    fun getOrLoad(fontId: Int, glyphId: Int, weight: Int = 400): Path? {
+        val key = Key(fontId, glyphId, weight)
         val existing = cache.get(key)
         if (existing != null) {
             return (existing as? Entry.Outline)?.path
         }
 
         MglNativeBridge.ensureLoaded()
-        val raw = MglNativeBridge.nativeExtractOutline(fontId, glyphId)
+        val raw = if (weight == 400) {
+            MglNativeBridge.nativeExtractOutline(fontId, glyphId)
+        } else {
+            MglNativeBridge.nativeExtractOutlineWithWeight(fontId, glyphId, weight)
+        }
         if (raw.size < 3 || raw[0] == 0f) return null
         val verbCount = raw[2].toInt()
         if (verbCount == 0) {
@@ -66,6 +70,14 @@ class MglGlyphPathCache(maxEntries: Int = 4096) {
     fun evictFont(fontId: Int) {
         val snap = cache.snapshot()
         snap.keys.filter { it.fontId == fontId }.forEach { cache.remove(it) }
+    }
+
+    fun trim(maxEntries: Int) {
+        if (maxEntries <= 0) {
+            cache.evictAll()
+        } else {
+            cache.trimToSize(maxEntries)
+        }
     }
 
     fun clear() = cache.evictAll()

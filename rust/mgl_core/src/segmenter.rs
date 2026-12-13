@@ -7,6 +7,22 @@ pub enum RunOrientation {
     Rotated,
     /// Upright unrotated glyph cluster (CJK ideographs, Kana, Hangul, fullwidth, Emoji).
     Upright,
+    /// Tate-chu-yoko (纵中横): short horizontal upright run (e.g. 1–2 digit dates/numbers)
+    /// centered horizontally within a single vertical column.
+    TateChuYoko,
+}
+
+/// An OpenType feature tag and integer value (e.g. `ss01 = 1`, `liga = 0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OpenTypeFeature {
+    pub tag: [u8; 4],
+    pub value: u32,
+}
+
+impl OpenTypeFeature {
+    pub const fn new(tag: [u8; 4], value: u32) -> Self {
+        Self { tag, value }
+    }
 }
 
 /// Primary script classification for runs shaped by `harfrust`.
@@ -35,6 +51,12 @@ pub struct TextSpanInput {
     pub font_size: f32,
     pub line_height_factor: f32,
     pub inline_object: Option<InlineObject>,
+    /// Optional OpenType/BCP-47 language tag (`"MNG"`, `"TOD"`, `"MCH"`, `"SIB"`, `"mn"`, `"xwo"`, `"mnc"`, `"sjo"`).
+    pub language: Option<String>,
+    /// Optional OpenType feature overrides (e.g. `ss01=1`, `calt=0`).
+    pub features: Vec<OpenTypeFeature>,
+    /// When `true`, renders this span horizontally upright inside a single column (纵中横).
+    pub tate_chu_yoko: bool,
 }
 
 impl TextSpanInput {
@@ -49,6 +71,9 @@ impl TextSpanInput {
             font_size,
             line_height_factor: 1.2,
             inline_object: None,
+            language: None,
+            features: Vec::new(),
+            tate_chu_yoko: false,
         }
     }
 }
@@ -62,6 +87,8 @@ pub enum TextRunKind {
     /// dashes `——`, ellipses `……`) so vertical glyphs wrap/connect along the vertical axis
     /// with zero missing-glyph risk.
     RotatedFallback,
+    /// Indivisible horizontal upright Tate-chu-yoko run (e.g. 2-digit numbers `"12"`).
+    TateChuYokoFallback,
     HardBreak,
     InlineObject(InlineObject),
 }
@@ -194,6 +221,17 @@ pub fn segment_plain_text(text: &str, font_size: f32) -> (Vec<TextSpanInput>, Ve
 /// - Keeps Emoji ZWJ sequences, Fitzpatrick modifiers, keycaps, and regional-indicator flags intact.
 /// - Emits each upright CJK ideograph / Emoji cluster as an individual `UprightFallback` run.
 pub fn segment(text: &str, spans: &[TextSpanInput]) -> Vec<TextRun> {
+    segment_with_options(text, spans, 0)
+}
+
+/// Like [`segment`], additionally recognizing standalone ASCII digit runs of length
+/// `1..=auto_tate_chu_yoko_digits` (when `> 0`, typically `2`) as upright horizontal
+/// Tate-chu-yoko (`RunOrientation::TateChuYoko`) runs.
+pub fn segment_with_options(
+    text: &str,
+    spans: &[TextSpanInput],
+    auto_tate_chu_yoko_digits: u8,
+) -> Vec<TextRun> {
     let mut runs = Vec::new();
     if spans.is_empty() {
         return runs;
@@ -220,10 +258,66 @@ pub fn segment(text: &str, spans: &[TextSpanInput]) -> Vec<TextRun> {
             continue;
         }
 
-        segment_span_slice(text, start, end, span_index, &mut runs);
+        if span.tate_chu_yoko {
+            segment_tate_chu_yoko_span(text, start, end, span_index, &mut runs);
+            continue;
+        }
+
+        segment_span_slice(text, start, end, span_index, auto_tate_chu_yoko_digits, &mut runs);
     }
 
     runs
+}
+
+fn segment_tate_chu_yoko_span(
+    text: &str,
+    span_start: usize,
+    span_end: usize,
+    span_index: usize,
+    out: &mut Vec<TextRun>,
+) {
+    let mut chunk_start = span_start;
+    let mut pos = span_start;
+    while pos < span_end {
+        let rest = &text[pos..span_end];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        let ch_len = ch.len_utf8();
+        if ch == '\r' || ch == '\n' {
+            if chunk_start < pos {
+                out.push(TextRun {
+                    byte_range: chunk_start..pos,
+                    span_index,
+                    orientation: RunOrientation::TateChuYoko,
+                    kind: TextRunKind::TateChuYokoFallback,
+                });
+            }
+            let break_len = if ch == '\r' && rest[ch_len..].starts_with('\n') {
+                ch_len + 1
+            } else {
+                ch_len
+            };
+            out.push(TextRun {
+                byte_range: pos..(pos + break_len),
+                span_index,
+                orientation: RunOrientation::Upright,
+                kind: TextRunKind::HardBreak,
+            });
+            pos += break_len;
+            chunk_start = pos;
+        } else {
+            pos += ch_len;
+        }
+    }
+    if chunk_start < span_end {
+        out.push(TextRun {
+            byte_range: chunk_start..span_end,
+            span_index,
+            orientation: RunOrientation::TateChuYoko,
+            kind: TextRunKind::TateChuYokoFallback,
+        });
+    }
 }
 
 fn segment_span_slice(
@@ -231,6 +325,7 @@ fn segment_span_slice(
     span_start: usize,
     span_end: usize,
     span_index: usize,
+    auto_tate_chu_yoko_digits: u8,
     out: &mut Vec<TextRun>,
 ) {
     let mut active_script: Option<(usize, ScriptKind)> = None;
@@ -288,6 +383,44 @@ fn segment_span_slice(
             });
             pos = cluster_end;
             continue;
+        }
+
+        // 3a. Automatic Tate-chu-yoko for short standalone ASCII digit runs (e.g. "12" in "12月8日")
+        if auto_tate_chu_yoko_digits > 0 && ch.is_ascii_digit() {
+            let prev_is_alnum = text[span_start..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_ascii_alphanumeric());
+            if !prev_is_alnum {
+                let mut digit_end = pos;
+                let mut digit_count = 0usize;
+                for c in rest.chars() {
+                    if c.is_ascii_digit() {
+                        digit_end += 1;
+                        digit_count += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let next_is_ascii_alpha = text[digit_end..span_end]
+                    .chars()
+                    .next()
+                    .is_some_and(|n| n.is_ascii_alphabetic());
+                if digit_count >= 1
+                    && digit_count <= usize::from(auto_tate_chu_yoko_digits)
+                    && !next_is_ascii_alpha
+                {
+                    flush_active(&mut active_script, pos, span_index, out);
+                    out.push(TextRun {
+                        byte_range: pos..digit_end,
+                        span_index,
+                        orientation: RunOrientation::TateChuYoko,
+                        kind: TextRunKind::TateChuYokoFallback,
+                    });
+                    pos = digit_end;
+                    continue;
+                }
+            }
         }
 
         // 3b. Rotated CJK paired brackets, book-title marks, dashes, and ellipses

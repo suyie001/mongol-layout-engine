@@ -31,6 +31,15 @@ typedef struct MglSpanInput {
   uint32_t inline_object_id;
   float inline_width;
   float inline_height;
+  /**
+   * Optional UTF-8 OpenType/BCP-47 language tag (e.g. `"MNG"`, `"TOD"`, `"MCH"`, `"SIB"`).
+   */
+  const uint8_t *language_utf8;
+  uintptr_t language_len;
+  /**
+   * When `true`, renders this span horizontally upright inside a single vertical column (纵中横).
+   */
+  bool tate_chu_yoko;
 } MglSpanInput;
 
 typedef struct MglFallbackRunC {
@@ -69,6 +78,9 @@ typedef struct MglLayoutConfigC {
   float paragraph_spacing;
   float letter_spacing;
   float word_spacing;
+  float first_line_indent;
+  float hanging_indent;
+  float tab_size;
   float default_font_size;
   float default_line_height_factor;
   float caret_thickness;
@@ -114,13 +126,17 @@ typedef struct MglRunC {
    */
   uint8_t kind;
   /**
-   * `0 = Rotated`, `1 = Upright`.
+   * `0 = Rotated`, `1 = Upright`, `2 = TateChuYoko`.
    */
   uint8_t orientation;
   /**
    * `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
    */
   uint32_t ref_id;
+  /**
+   * Font weight (`100..=900`, used for Variable Font `wght` axis outline extraction).
+   */
+  uint16_t weight;
   float font_size;
   /**
    * Dynamic vertical spine offset in em units (from font Nirugu/metrics; `0.40` default).
@@ -293,6 +309,23 @@ struct MglShapedHandle *mgl_itemize_and_shape(const uint8_t *text_utf8,
                                               uintptr_t text_len,
                                               const struct MglSpanInput *spans,
                                               uintptr_t spans_len);
+
+/**
+ * Stage A (v2): Segments and shapes UTF-8 text spans via `harfrust`, additionally recognizing
+ * standalone ASCII digit runs of length `1..=auto_tate_chu_yoko_digits` as upright horizontal
+ * Tate-chu-yoko (`orientation == 2`) runs when `auto_tate_chu_yoko_digits > 0`.
+ *
+ * Must be freed with [`mgl_shaped_free`].
+ *
+ * # Safety
+ * - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+ * - `spans` must be valid for `spans_len` [`MglSpanInput`] entries when `spans_len > 0`.
+ */
+struct MglShapedHandle *mgl_itemize_and_shape_v2(const uint8_t *text_utf8,
+                                                 uintptr_t text_len,
+                                                 const struct MglSpanInput *spans,
+                                                 uintptr_t spans_len,
+                                                 uint8_t auto_tate_chu_yoko_digits);
 
 /**
  * Returns the number of fallback runs needing external measurement in `handle`.
@@ -484,11 +517,22 @@ void mgl_rect_list_free(struct MglRectListHandle *handle);
 void mgl_layout_free(struct MglLayoutHandle *handle);
 
 /**
- * Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)`.
+ * Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)` at default weight `400`.
  *
  * Must be freed with [`mgl_outline_free`].
  */
-struct MglOutlineHandle *mgl_extract_outline(uint32_t font_id, uint32_t glyph_id);
+struct MglOutlineHandle *mgl_extract_outline(uint32_t font_id,
+                                             uint32_t glyph_id);
+
+/**
+ * Extracts normalized 1-em vector outline commands for `(font_id, glyph_id)` at the requested
+ * Variable Font `wght` coordinate (`100..=900`).
+ *
+ * Must be freed with [`mgl_outline_free`].
+ */
+struct MglOutlineHandle *mgl_extract_outline_with_weight(uint32_t font_id,
+                                                         uint32_t glyph_id,
+                                                         uint16_t weight);
 
 /**
  * Returns a view of outline verbs and normalized coordinates owned by `handle`.
@@ -497,6 +541,19 @@ struct MglOutlineHandle *mgl_extract_outline(uint32_t font_id, uint32_t glyph_id
  * `handle` must be null or a valid pointer returned by [`mgl_extract_outline`].
  */
 struct MglOutlineViewC mgl_outline_view(const struct MglOutlineHandle *handle);
+
+/**
+ * Clears the global [`ParagraphShapeCache`], immediately releasing cached shaping entries.
+ */
+void mgl_shape_cache_clear(void);
+
+/**
+ * Dynamically sets the maximum entry capacity of the global [`ParagraphShapeCache`].
+ *
+ * Passing `0` disables caching and clears existing entries (recommended for memory-constrained
+ * environments such as iOS Keyboard Extensions: `32..=64` or `0` on memory warning).
+ */
+void mgl_shape_cache_set_capacity(uintptr_t max_entries);
 
 /**
  * Frees a [`MglOutlineHandle`] returned by [`mgl_extract_outline`].

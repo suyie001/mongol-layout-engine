@@ -111,6 +111,12 @@ pub struct LayoutConfig {
     pub letter_spacing: f32,
     /// Extra spacing added to inter-word whitespace (never stretches `U+202F` NNBSP).
     pub word_spacing: f32,
+    /// Top indent (in logical px along `+Y`) applied to the first column of each paragraph (default `0.0`).
+    pub first_line_indent: f32,
+    /// Top indent (in logical px along `+Y`) applied to soft-wrapped continuation columns (default `0.0`).
+    pub hanging_indent: f32,
+    /// Vertical tab-stop interval in logical px (`0.0` defaults to `4 * default_font_size`).
+    pub tab_size: f32,
     pub default_font_size: f32,
     pub default_line_height_factor: f32,
     pub caret_thickness: f32,
@@ -128,6 +134,9 @@ impl Default for LayoutConfig {
             paragraph_spacing: 0.0,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            first_line_indent: 0.0,
+            hanging_indent: 0.0,
+            tab_size: 0.0,
             default_font_size: 16.0,
             default_line_height_factor: 1.2,
             caret_thickness: 2.0,
@@ -156,6 +165,7 @@ pub struct PositionedGlyph {
 pub enum PositionedRunKind {
     Glyphs {
         font_id: u32,
+        weight: u16,
         font_size: f32,
         central_spine_em: f32,
         orientation: RunOrientation,
@@ -268,9 +278,12 @@ impl VerticalLineBreaker {
             config.word_spacing,
         );
 
+        let tab_step = resolve_tab_step(config);
+        let min_tab_advance = (config.default_font_size * 0.5).max(1.0);
         let mut lines: Vec<VerticalLineMetrics> = Vec::new();
         let mut cur_x = 0.0f32;
-        let mut cur_y = 0.0f32;
+        let mut is_paragraph_start = true;
+        let mut cur_y = column_indent_y(is_paragraph_start, config, max_height);
         let mut cur_runs: Vec<PositionedRun> = Vec::new();
         let mut cur_start: Option<usize> = None;
         let mut cur_end = 0usize;
@@ -280,6 +293,7 @@ impl VerticalLineBreaker {
         let try_flush_line = |lines: &mut Vec<VerticalLineMetrics>,
                               cur_x: &mut f32,
                               cur_y: &mut f32,
+                              is_paragraph_start: &mut bool,
                               cur_runs: &mut Vec<PositionedRun>,
                               cur_start: &mut Option<usize>,
                               cur_end: &mut usize,
@@ -342,7 +356,8 @@ impl VerticalLineBreaker {
             });
 
             *cur_x += width + col_spacing + if is_hard_break { para_spacing } else { 0.0 };
-            *cur_y = 0.0;
+            *is_paragraph_start = is_hard_break;
+            *cur_y = column_indent_y(*is_paragraph_start, config, max_height);
             *cur_start = None;
             *cur_end = range_with_break_end;
             true
@@ -364,6 +379,7 @@ impl VerticalLineBreaker {
                         &mut lines,
                         &mut cur_x,
                         &mut cur_y,
+                        &mut is_paragraph_start,
                         &mut cur_runs,
                         &mut cur_start,
                         &mut cur_end,
@@ -377,11 +393,15 @@ impl VerticalLineBreaker {
                     token_idx += 1;
                 }
                 BreakToken::Unit(unit) => {
-                    if cur_runs.is_empty() || cur_y + unit.height <= max_height + 1e-4 {
-                        if !cur_runs.is_empty() || unit.height <= max_height + 1e-4 {
+                    let effective_h = measure_unit_height_at(text, unit, cur_y, tab_step, min_tab_advance);
+                    if cur_runs.is_empty() || cur_y + effective_h <= max_height + 1e-4 {
+                        if !cur_runs.is_empty() || cur_y + effective_h <= max_height + 1e-4 {
                             // Fits in current column!
                             place_unit_parts(
+                                text,
                                 &unit.parts,
+                                tab_step,
+                                min_tab_advance,
                                 &mut cur_y,
                                 &mut cur_runs,
                                 &mut cur_start,
@@ -401,9 +421,13 @@ impl VerticalLineBreaker {
                                     aborted = true;
                                     break;
                                 }
-                                let (head, tail) = split_unit_to_fit(text, &remaining, max_height);
+                                let avail_h = (max_height - cur_y).max(1.0);
+                                let (head, tail) = split_unit_to_fit(text, &remaining, avail_h);
                                 place_unit_parts(
+                                    text,
                                     &head.parts,
+                                    tab_step,
+                                    min_tab_advance,
                                     &mut cur_y,
                                     &mut cur_runs,
                                     &mut cur_start,
@@ -417,6 +441,7 @@ impl VerticalLineBreaker {
                                     &mut lines,
                                     &mut cur_x,
                                     &mut cur_y,
+                                    &mut is_paragraph_start,
                                     &mut cur_runs,
                                     &mut cur_start,
                                     &mut cur_end,
@@ -442,6 +467,7 @@ impl VerticalLineBreaker {
                             &mut lines,
                             &mut cur_x,
                             &mut cur_y,
+                            &mut is_paragraph_start,
                             &mut cur_runs,
                             &mut cur_start,
                             &mut cur_end,
@@ -469,6 +495,7 @@ impl VerticalLineBreaker {
                 &mut lines,
                 &mut cur_x,
                 &mut cur_y,
+                &mut is_paragraph_start,
                 &mut cur_runs,
                 &mut cur_start,
                 &mut cur_end,
@@ -563,6 +590,7 @@ struct UnitPart {
 enum UnitPartKind {
     Glyphs {
         font_id: u32,
+        weight: u16,
         font_size: f32,
         central_spine_em: f32,
         orientation: RunOrientation,
@@ -630,15 +658,21 @@ fn build_tokens(
                     height = (height + word_spacing).max(0.0);
                 } else if !pure_ascii_ws && letter_spacing != 0.0 {
                     let count = match fb.orientation {
-                        RunOrientation::Upright => 1.0,
+                        RunOrientation::Upright | RunOrientation::TateChuYoko => 1.0,
                         RunOrientation::Rotated => slice.chars().count().max(1) as f32,
                     };
                     height = (height + letter_spacing * count).max(0.0);
                 }
+                let col_cap = (fb.font_size * fb.line_height_factor).max(1.0);
+                let run_w = if fb.orientation == RunOrientation::TateChuYoko {
+                    measured.width.max(0.0).min(col_cap)
+                } else {
+                    measured.width.max(0.0)
+                };
                 let part = UnitPart {
                     byte_range: fb.byte_range.clone(),
                     span_index: fb.span_index,
-                    width: measured.width.max(0.0),
+                    width: run_w,
                     height,
                     kind: UnitPartKind::Fallback {
                         fallback_id: fb.id,
@@ -714,6 +748,7 @@ fn build_tokens(
                         height,
                         kind: UnitPartKind::Glyphs {
                             font_id: run.font_id,
+                            weight: run.weight,
                             font_size: run.font_size,
                             central_spine_em: run.central_spine_em,
                             orientation: run.orientation,
@@ -958,7 +993,7 @@ fn estimate_fallback_size(
 ) -> Size {
     let col_width = (font_size * line_height_factor).max(1.0);
     match orientation {
-        RunOrientation::Upright => Size::new(col_width, col_width),
+        RunOrientation::Upright | RunOrientation::TateChuYoko => Size::new(col_width, col_width),
         RunOrientation::Rotated => {
             let count = slice.chars().count().max(1) as f32;
             Size::new(col_width, count * font_size * 0.55)
@@ -966,8 +1001,75 @@ fn estimate_fallback_size(
     }
 }
 
+#[inline]
+fn resolve_tab_step(config: &LayoutConfig) -> f32 {
+    if config.tab_size > 0.0 && config.tab_size.is_finite() {
+        config.tab_size
+    } else {
+        (config.default_font_size * 4.0).max(1.0)
+    }
+}
+
+#[inline]
+fn column_indent_y(is_paragraph_start: bool, config: &LayoutConfig, max_height: f32) -> f32 {
+    let raw = if is_paragraph_start {
+        config.first_line_indent.max(0.0)
+    } else {
+        config.hanging_indent.max(0.0)
+    };
+    if max_height.is_finite() {
+        raw.min(max_height * 0.5)
+    } else {
+        raw
+    }
+}
+
+#[inline]
+fn next_tab_advance(cur_y: f32, tab_step: f32, min_tab: f32) -> f32 {
+    let next_stop = ((cur_y / tab_step).floor() + 1.0) * tab_step;
+    (next_stop - cur_y).max(min_tab)
+}
+
+fn measure_unit_height_at(
+    text: &str,
+    unit: &BreakUnit,
+    start_y: f32,
+    tab_step: f32,
+    min_tab: f32,
+) -> f32 {
+    let mut y = start_y;
+    for part in &unit.parts {
+        match &part.kind {
+            UnitPartKind::Glyphs { clusters, .. } => {
+                for c in clusters {
+                    if &text[c.cluster_start..c.cluster_end] == "\t" {
+                        y += next_tab_advance(y, tab_step, min_tab);
+                    } else {
+                        y += c.advance;
+                    }
+                }
+            }
+            UnitPartKind::Fallback { .. } => {
+                if &text[part.byte_range.clone()] == "\t" {
+                    y += next_tab_advance(y, tab_step, min_tab);
+                } else {
+                    y += part.height;
+                }
+            }
+            UnitPartKind::InlineObject { .. } => {
+                y += part.height;
+            }
+        }
+    }
+    y - start_y
+}
+
+#[allow(clippy::too_many_arguments)]
 fn place_unit_parts(
+    text: &str,
     parts: &[UnitPart],
+    tab_step: f32,
+    min_tab: f32,
     cur_y: &mut f32,
     cur_runs: &mut Vec<PositionedRun>,
     cur_start: &mut Option<usize>,
@@ -980,9 +1082,11 @@ fn place_unit_parts(
         *cur_end = (*cur_end).max(part.byte_range.end);
 
         let run_y = *cur_y;
+        let mut placed_height = part.height;
         let kind = match &part.kind {
             UnitPartKind::Glyphs {
                 font_id,
+                weight,
                 font_size,
                 central_spine_em,
                 orientation,
@@ -991,22 +1095,35 @@ fn place_unit_parts(
                 let mut gy = run_y;
                 let mut pos_glyphs = Vec::new();
                 for c in clusters {
-                    for g in &c.glyphs {
+                    let is_tab = &text[c.cluster_start..c.cluster_end] == "\t";
+                    let tab_adv = if is_tab {
+                        next_tab_advance(gy, tab_step, min_tab)
+                    } else {
+                        0.0
+                    };
+                    for (gi, g) in c.glyphs.iter().enumerate() {
+                        let adv = if is_tab {
+                            if gi == 0 { tab_adv } else { 0.0 }
+                        } else {
+                            g.x_advance
+                        };
                         pos_glyphs.push(PositionedGlyph {
                             glyph_id: g.glyph_id,
                             cluster_start: g.cluster_start,
                             cluster_end: g.cluster_end,
                             x: 0.0,
                             y: gy,
-                            advance: g.x_advance,
+                            advance: adv,
                             x_offset: g.x_offset,
                             y_offset: g.y_offset,
                         });
-                        gy += g.x_advance;
+                        gy += adv;
                     }
                 }
+                placed_height = gy - run_y;
                 PositionedRunKind::Glyphs {
                     font_id: *font_id,
+                    weight: *weight,
                     font_size: *font_size,
                     central_spine_em: *central_spine_em,
                     orientation: *orientation,
@@ -1017,11 +1134,16 @@ fn place_unit_parts(
                 fallback_id,
                 font_size,
                 orientation,
-            } => PositionedRunKind::Fallback {
-                fallback_id: *fallback_id,
-                font_size: *font_size,
-                orientation: *orientation,
-            },
+            } => {
+                if &text[part.byte_range.clone()] == "\t" {
+                    placed_height = next_tab_advance(run_y, tab_step, min_tab);
+                }
+                PositionedRunKind::Fallback {
+                    fallback_id: *fallback_id,
+                    font_size: *font_size,
+                    orientation: *orientation,
+                }
+            }
             UnitPartKind::InlineObject { object_id } => PositionedRunKind::InlineObject {
                 object_id: *object_id,
             },
@@ -1032,6 +1154,7 @@ fn place_unit_parts(
             Some(prev),
             PositionedRunKind::Glyphs {
                 font_id,
+                weight,
                 font_size,
                 orientation,
                 glyphs,
@@ -1043,19 +1166,21 @@ fn place_unit_parts(
         {
             if let PositionedRunKind::Glyphs {
                 font_id: p_font,
+                weight: p_weight,
                 font_size: p_size,
                 orientation: p_ori,
                 glyphs: p_glyphs,
                 ..
             } = &mut prev.kind
                 && p_font == font_id
+                && p_weight == weight
                 && (*p_size - *font_size).abs() < 1e-4
                 && p_ori == orientation
             {
                 p_glyphs.extend(glyphs.iter().cloned());
                 prev.byte_range.end = part.byte_range.end;
                 prev.width = prev.width.max(part.width);
-                prev.height += part.height;
+                prev.height += placed_height;
                 true
             } else {
                 false
@@ -1071,12 +1196,12 @@ fn place_unit_parts(
                 x: 0.0,
                 y: run_y,
                 width: part.width,
-                height: part.height,
+                height: placed_height,
                 kind,
             });
         }
 
-        *cur_y += part.height;
+        *cur_y += placed_height;
     }
 }
 
@@ -1095,6 +1220,7 @@ fn split_unit_to_fit(text: &str, unit: &BreakUnit, max_height: f32) -> (BreakUni
             match &part.kind {
                 UnitPartKind::Glyphs {
                     font_id,
+                    weight,
                     font_size,
                     central_spine_em,
                     orientation,
@@ -1145,6 +1271,7 @@ fn split_unit_to_fit(text: &str, unit: &BreakUnit, max_height: f32) -> (BreakUni
                         height: head_h,
                         kind: UnitPartKind::Glyphs {
                             font_id: *font_id,
+                            weight: *weight,
                             font_size: *font_size,
                             central_spine_em: *central_spine_em,
                             orientation: *orientation,
@@ -1163,6 +1290,7 @@ fn split_unit_to_fit(text: &str, unit: &BreakUnit, max_height: f32) -> (BreakUni
                             height: tail_h,
                             kind: UnitPartKind::Glyphs {
                                 font_id: *font_id,
+                                weight: *weight,
                                 font_size: *font_size,
                                 central_spine_em: *central_spine_em,
                                 orientation: *orientation,
@@ -1553,7 +1681,7 @@ fn scan_light_columns<F>(
                     height = (height + config.word_spacing).max(0.0);
                 } else if !pure_ws && config.letter_spacing != 0.0 {
                     let count = match fb.orientation {
-                        RunOrientation::Upright => 1.0,
+                        RunOrientation::Upright | RunOrientation::TateChuYoko => 1.0,
                         RunOrientation::Rotated => slice.chars().count().max(1) as f32,
                     };
                     height = (height + config.letter_spacing * count).max(0.0);
@@ -1754,7 +1882,10 @@ fn scan_light_columns<F>(
         }
     }
 
-    let mut cur_y = 0.0f32;
+    let tab_step = resolve_tab_step(config);
+    let min_tab = (config.default_font_size * 0.5).max(1.0);
+    let mut is_paragraph_start = true;
+    let mut cur_y = column_indent_y(is_paragraph_start, config, max_height);
     let mut cur_w = 0.0f32;
     let mut cur_has_content = false;
     let mut cur_end = 0usize;
@@ -1775,7 +1906,8 @@ fn scan_light_columns<F>(
                     is_hard_break: true,
                 };
                 emitted_any = true;
-                cur_y = 0.0;
+                is_paragraph_start = true;
+                cur_y = column_indent_y(is_paragraph_start, config, max_height);
                 cur_w = 0.0;
                 cur_has_content = false;
                 cur_end = col.range_with_break_end;
@@ -1787,12 +1919,33 @@ fn scan_light_columns<F>(
             LightToken::Unit {
                 atom_start,
                 atom_end,
+                byte_start,
                 byte_end,
                 width,
                 height,
-                ..
             } => {
-                if cur_has_content && cur_y + height > max_height + 1e-4 {
+                let token_h = if text[byte_start..byte_end].contains('\t') {
+                    let mut sim_y = cur_y;
+                    for atom in &atoms[atom_start..atom_end] {
+                        if let LightAtom::Span {
+                            byte_start: a_s,
+                            byte_end: a_e,
+                            height: a_h,
+                            ..
+                        } = *atom
+                        {
+                            if &text[a_s..a_e] == "\t" {
+                                sim_y += next_tab_advance(sim_y, tab_step, min_tab);
+                            } else {
+                                sim_y += a_h;
+                            }
+                        }
+                    }
+                    sim_y - cur_y
+                } else {
+                    height
+                };
+                if cur_has_content && cur_y + token_h > max_height + 1e-4 {
                     let col = LightColumn {
                         range_with_break_end: cur_end,
                         width: cur_w.max(1.0),
@@ -1800,7 +1953,8 @@ fn scan_light_columns<F>(
                         is_hard_break: false,
                     };
                     emitted_any = true;
-                    cur_y = 0.0;
+                    is_paragraph_start = false;
+                    cur_y = column_indent_y(is_paragraph_start, config, max_height);
                     cur_w = 0.0;
                     cur_has_content = false;
                     if !on_column(col) {
@@ -1809,9 +1963,9 @@ fn scan_light_columns<F>(
                     }
                 }
 
-                if !cur_has_content && height > max_height + 1e-4 {
+                if !cur_has_content && cur_y + token_h > max_height + 1e-4 {
                     // Force-break overly tall unit along cluster / atom boundaries.
-                    let mut u_y = 0.0f32;
+                    let mut u_y = cur_y;
                     let mut u_w = 0.0f32;
                     let mut u_has = false;
                     let mut u_end = cur_end;
@@ -1898,7 +2052,7 @@ fn scan_light_columns<F>(
                     cur_has_content = u_has;
                     cur_end = u_end;
                 } else {
-                    cur_y += height;
+                    cur_y += token_h;
                     cur_w = cur_w.max(width);
                     cur_has_content = true;
                     cur_end = byte_end;

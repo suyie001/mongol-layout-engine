@@ -27,7 +27,7 @@ export interface MglLayoutRun {
   width: number;
   height: number;
   kind: 'glyphs' | 'fallback' | 'inline-object' | 'ellipsis';
-  orientation: 'rotated' | 'upright';
+  orientation: 'rotated' | 'upright' | 'tate-chu-yoko';
   refId: number;
   fontSize: number;
   centralSpineEm: number;
@@ -129,7 +129,8 @@ export function unpackLayoutSnapshot(
           : kindNum === 2
             ? 'inline-object'
             : 'ellipsis';
-    const orientation = (raw[o + 8] | 0) === 1 ? 'upright' : 'rotated';
+    const oriNum = raw[o + 8] | 0;
+    const orientation = oriNum === 1 ? 'upright' : oriNum === 2 ? 'tate-chu-yoko' : 'rotated';
     const refId = raw[o + 9] | 0;
     const centralSpineEm = raw[o + 11];
     const gStart = raw[o + 12] | 0;

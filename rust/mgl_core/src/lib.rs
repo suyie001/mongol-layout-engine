@@ -15,10 +15,13 @@ pub use line_breaker::{
     Rect, Size, VerticalLineBreaker, VerticalLineMetrics, VerticalTextAlign, measure_size,
     paginate_shaped, paginate_text,
 };
-pub use outline::{GlyphOutline, OutlineBounds, OutlineCommand, OutlineError, extract_outline};
+pub use outline::{
+    GlyphOutline, OutlineBounds, OutlineCommand, OutlineError, extract_outline,
+    extract_outline_with_weight,
+};
 pub use segmenter::{
-    InlineObject, RunOrientation, ScriptKind, TextRun, TextRunKind, TextSpanInput, segment,
-    segment_plain_text,
+    InlineObject, OpenTypeFeature, RunOrientation, ScriptKind, TextRun, TextRunKind,
+    TextSpanInput, segment, segment_plain_text, segment_with_options,
 };
 pub use shaper::{
     FallbackRun, ParagraphShapeCache, ShapeCacheStats, ShapedGlyph, ShapedItem, ShapedParagraph,

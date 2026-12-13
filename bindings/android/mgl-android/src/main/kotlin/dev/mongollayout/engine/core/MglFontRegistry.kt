@@ -91,4 +91,22 @@ object MglFontRegistry {
         familiesById.clear()
         MglGlyphPathCache.shared.clear()
     }
+
+    fun clearShapeCache() {
+        if (!MglNativeBridge.isLoaded) return
+        MglNativeBridge.nativeShapeCacheClear()
+    }
+
+    fun setShapeCacheCapacity(maxEntries: Int) {
+        MglNativeBridge.ensureLoaded()
+        MglNativeBridge.nativeShapeCacheSetCapacity(maxEntries.coerceAtLeast(0))
+    }
+
+    /** One-line memory pressure handler for Android IME (`onTrimMemory` / `onLowMemory`). */
+    fun handleLowMemory(shapeCacheLimit: Int = 32, glyphCacheLimit: Int = 0) {
+        if (!MglNativeBridge.isLoaded) return
+        MglNativeBridge.nativeShapeCacheSetCapacity(shapeCacheLimit.coerceAtLeast(0))
+        MglNativeBridge.nativeShapeCacheClear()
+        MglGlyphPathCache.shared.trim(glyphCacheLimit)
+    }
 }

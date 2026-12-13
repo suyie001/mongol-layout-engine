@@ -919,6 +919,21 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
                         selectionColor: widget.selectionColor,
                         composingUnderlineColor: widget.composingUnderlineColor,
                         readOnly: widget.readOnly,
+                        isFocused: widget.focusNode.hasFocus,
+                        onSemanticsSetSelection: (selection) {
+                          widget.controller.selection = selection;
+                        },
+                        onSemanticsSetText: widget.readOnly
+                            ? null
+                            : (nextText) {
+                                widget.controller.value = TextEditingValue(
+                                  text: nextText,
+                                  selection: TextSelection.collapsed(
+                                    offset: nextText.length,
+                                  ),
+                                );
+                                widget.onChanged?.call(nextText);
+                              },
                       ),
                     ],
                   ),

@@ -108,6 +108,15 @@ final painter = MglTextPainter(
 painter.paint(canvas, Offset.zero);
 ```
 
+## 各端 SDK 文档与使用案例
+
+| 平台 | 技术栈与产物 | 说明文档与示例 |
+| --- | --- | --- |
+| **Flutter** | Dart Build Hooks (`@Native` FFI) + 自绘渲染层 + `Semantics` | [bindings/flutter/README.md](bindings/flutter/README.md) |
+| **Apple (macOS / iOS)** | SwiftPM + `MglFfi.xcframework` + AppKit / UIKit / SwiftUI / IMK / `MglImageExporter` | [bindings/apple/README.md](bindings/apple/README.md) |
+| **Android** | Kotlin + View / Compose + 三架构 `libmgl_jni.so` + Release AAR (~1.9 MB) | [bindings/android/README.md](bindings/android/README.md) |
+| **Web (WASM)** | `wasm-bindgen` + `mgl_wasm_bg.wasm` (~364 KB gzip) + Canvas2D / `Path2D` | [bindings/web/README.md](bindings/web/README.md) |
+
 ## 仓库结构（多端 Monorepo）
 
 ```text

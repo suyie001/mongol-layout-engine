@@ -7,7 +7,8 @@
   "types": "./dist/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "test": "node --test test/core.test.ts"
+    "build:wasm": "bash ../../scripts/build_wasm.sh",
+    "test": "node --test test/core.test.ts test/wasm_e2e.test.ts"
   },
   "devDependencies": {
     "typescript": "^5.7.0"

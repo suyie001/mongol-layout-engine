@@ -230,4 +230,24 @@ public final class MglFontRegistry: @unchecked Sendable {
         lock.unlock()
         MglGlyphPathCache.shared.clear()
     }
+
+    /// Immediately clears the Rust global `ParagraphShapeCache`.
+    public func clearShapeCache() {
+        markNativeInvoked()
+        mgl_shape_cache_clear()
+    }
+
+    /// Sets the maximum entry capacity for the Rust global `ParagraphShapeCache`.
+    /// Passing `0` disables caching and releases cached memory immediately.
+    public func setShapeCacheCapacity(_ maxEntries: Int) {
+        markNativeInvoked()
+        mgl_shape_cache_set_capacity(UInt(max(0, maxEntries)))
+    }
+
+    /// One-line memory pressure handler for iOS Keyboard Extensions (`didReceiveMemoryWarning`).
+    public func handleMemoryWarning(shapeCacheLimit: Int = 32, glyphCacheLimit: Int = 0) {
+        setShapeCacheCapacity(shapeCacheLimit)
+        clearShapeCache()
+        MglGlyphPathCache.shared.trim(maxEntries: glyphCacheLimit)
+    }
 }

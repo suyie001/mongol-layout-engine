@@ -20,12 +20,39 @@ open class MglNSLabel: NSView {
         }
     }
 
+    public var layoutConfig: MglLayoutConfig {
+        didSet {
+            if oldValue != layoutConfig {
+                invalidateLayout()
+            }
+        }
+    }
+
+    public var diagnostics: [MglDiagnosticRange] = [] {
+        didSet { needsDisplay = true }
+    }
+
+    public var markedUtf16Range: NSRange? {
+        didSet { needsDisplay = true }
+    }
+
+    /// Invoked when the user clicks the label (e.g., selecting a candidate in a non-activating `NSPanel`).
+    public var onTap: (() -> Void)?
+
+    /// Invoked when the user clicks a diagnostic underline range (for QuickFix popovers).
+    public var onDiagnosticTap: ((MglDiagnosticRange) -> Void)?
+
     public private(set) var session: MglLayoutSession?
     private var lastMaxHeight: CGFloat = -1
 
-    public init(text: String = "", style: MglTextStyle = MglTextStyle()) {
+    public init(
+        text: String = "",
+        style: MglTextStyle = MglTextStyle(),
+        layoutConfig: MglLayoutConfig = MglLayoutConfig()
+    ) {
         self.text = text
         self.style = style
+        self.layoutConfig = layoutConfig
         super.init(frame: .zero)
     }
 
@@ -35,6 +62,15 @@ open class MglNSLabel: NSView {
     }
 
     open override var isFlipped: Bool { true }
+    /// Transparent background for `NSPanel` + `NSVisualEffectView` (frosted glass & Dark Mode).
+    open override var isOpaque: Bool { false }
+    /// Never steals `firstResponder` when hosted inside a macOS IMK `nonactivatingPanel`.
+    open override var acceptsFirstResponder: Bool { false }
+
+    open override func isAccessibilityElement() -> Bool { true }
+    open override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    open override func accessibilityLabel() -> String? { text }
+    open override func accessibilityValue() -> Any? { text }
 
     private func invalidateLayout() {
         session = nil
@@ -48,7 +84,12 @@ open class MglNSLabel: NSView {
         if let existing = session, abs(lastMaxHeight - maxH) < 0.5 {
             return existing
         }
-        let created = MglLayoutCoordinator.createSession(text: text, style: style, maxHeight: maxH)
+        let created = MglLayoutCoordinator.createSession(
+            text: text,
+            style: style,
+            maxHeight: maxH,
+            config: layoutConfig
+        )
         session = created
         lastMaxHeight = maxH
         return created
@@ -67,6 +108,21 @@ open class MglNSLabel: NSView {
         }
     }
 
+    open override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if !diagnostics.isEmpty,
+           let s = session ?? Optional(ensureSession()),
+           let hit = s.diagnosticHitTest(point: pt, in: diagnostics) {
+            onDiagnosticTap?(hit)
+            return
+        }
+        if let onTap {
+            onTap()
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
     open override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let s = ensureSession()
@@ -74,7 +130,11 @@ open class MglNSLabel: NSView {
             session: s,
             in: ctx,
             dirtyRect: dirtyRect,
-            defaultStyle: style
+            defaultStyle: style,
+            state: MglCoreGraphicsRenderer.PaintState(
+                markedRange: markedUtf16Range,
+                diagnostics: diagnostics
+            )
         )
     }
 }
@@ -115,6 +175,9 @@ open class MglNSTextView: NSView, NSTextInputClient {
     public var markedUtf16Range: NSRange? {
         didSet { needsDisplay = true }
     }
+    public var diagnostics: [MglDiagnosticRange] = [] {
+        didSet { needsDisplay = true }
+    }
 
     private var lastMaxHeight: CGFloat = -1
     private var caretVisible: Bool = true
@@ -139,6 +202,14 @@ open class MglNSTextView: NSView, NSTextInputClient {
 
     open override var isFlipped: Bool { true }
     open override var acceptsFirstResponder: Bool { true }
+
+    open override func isAccessibilityElement() -> Bool { true }
+    open override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    open override func accessibilityValue() -> Any? { text }
+    open override func accessibilitySelectedTextRange() -> NSRange { selectedUtf16Range }
+    open override func setAccessibilitySelectedTextRange(_ accessibilitySelectedTextRange: NSRange) {
+        selectedUtf16Range = accessibilitySelectedTextRange
+    }
 
     open override func becomeFirstResponder() -> Bool {
         startBlink()
@@ -216,6 +287,7 @@ open class MglNSTextView: NSView, NSTextInputClient {
             state: MglCoreGraphicsRenderer.PaintState(
                 selectionRange: selectedUtf16Range,
                 markedRange: markedUtf16Range,
+                diagnostics: diagnostics,
                 showCaret: isEditable && focused && caretVisible
             )
         )

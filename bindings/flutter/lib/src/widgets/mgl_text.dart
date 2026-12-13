@@ -28,6 +28,11 @@ class MglText extends StatelessWidget {
     this.paragraphSpacing = 0.0,
     this.letterSpacing = 0.0,
     this.wordSpacing = 0.0,
+    this.firstLineIndent = 0.0,
+    this.hangingIndent = 0.0,
+    this.tabSize = 0.0,
+    this.autoTateChuYokoDigits = 0,
+    this.language,
   }) : textSpan = null;
 
   /// Creates a dual-engine rich text widget displaying [textSpan] (supporting
@@ -49,6 +54,11 @@ class MglText extends StatelessWidget {
     this.paragraphSpacing = 0.0,
     this.letterSpacing = 0.0,
     this.wordSpacing = 0.0,
+    this.firstLineIndent = 0.0,
+    this.hangingIndent = 0.0,
+    this.tabSize = 0.0,
+    this.autoTateChuYokoDigits = 0,
+    this.language,
   }) : data = null;
 
   /// Plain string content when constructed via [MglText].
@@ -99,6 +109,22 @@ class MglText extends StatelessWidget {
   /// Extra spacing added to inter-word ASCII spaces for [WritingMode.verticalLr].
   final double wordSpacing;
 
+  /// Top indent applied to the first column of each paragraph.
+  final double firstLineIndent;
+
+  /// Top indent applied to soft-wrapped continuation columns.
+  final double hangingIndent;
+
+  /// Vertical tab-stop interval in logical pixels (`0` defaults to `4 * fontSize`).
+  final double tabSize;
+
+  /// When `> 0` (typically `2`), automatically renders short standalone ASCII digit runs
+  /// horizontally upright inside a single column (纵中横 / Tate-chu-yoko).
+  final int autoTateChuYokoDigits;
+
+  /// Optional OpenType/BCP-47 language tag (`'MNG'`, `'TOD'`, `'MCH'`, `'SIB'`, etc.).
+  final String? language;
+
   @override
   Widget build(BuildContext context) {
     final plainText = data ?? _extractPlainText(textSpan!);
@@ -148,6 +174,11 @@ class MglText extends StatelessWidget {
       paragraphSpacing: paragraphSpacing,
       letterSpacing: letterSpacing,
       wordSpacing: wordSpacing,
+      firstLineIndent: firstLineIndent,
+      hangingIndent: hangingIndent,
+      tabSize: tabSize,
+      autoTateChuYokoDigits: autoTateChuYokoDigits,
+      language: language,
       children: widgetChildren,
     );
   }
@@ -165,6 +196,11 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
     required this.paragraphSpacing,
     required this.letterSpacing,
     required this.wordSpacing,
+    required this.firstLineIndent,
+    required this.hangingIndent,
+    required this.tabSize,
+    required this.autoTateChuYokoDigits,
+    required this.language,
     required super.children,
   });
 
@@ -178,6 +214,11 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
   final double paragraphSpacing;
   final double letterSpacing;
   final double wordSpacing;
+  final double firstLineIndent;
+  final double hangingIndent;
+  final double tabSize;
+  final int autoTateChuYokoDigits;
+  final String? language;
 
   @override
   RenderVerticalParagraph createRenderObject(BuildContext context) {
@@ -192,6 +233,11 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
       paragraphSpacing: paragraphSpacing,
       letterSpacing: letterSpacing,
       wordSpacing: wordSpacing,
+      firstLineIndent: firstLineIndent,
+      hangingIndent: hangingIndent,
+      tabSize: tabSize,
+      autoTateChuYokoDigits: autoTateChuYokoDigits,
+      language: language,
     );
   }
 
@@ -210,7 +256,12 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
       ..columnSpacing = columnSpacing
       ..paragraphSpacing = paragraphSpacing
       ..letterSpacing = letterSpacing
-      ..wordSpacing = wordSpacing;
+      ..wordSpacing = wordSpacing
+      ..firstLineIndent = firstLineIndent
+      ..hangingIndent = hangingIndent
+      ..tabSize = tabSize
+      ..autoTateChuYokoDigits = autoTateChuYokoDigits
+      ..language = language;
   }
 }
 

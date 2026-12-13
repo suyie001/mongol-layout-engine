@@ -74,6 +74,47 @@ object MglNativeBridge {
     @JvmStatic external fun nativeSelectionBoxes(layoutHandle: Long, startByte: Int, endByte: Int): FloatArray
     @JvmStatic external fun nativeWordBoundary(layoutHandle: Long, byteOffset: Int): IntArray
     @JvmStatic external fun nativeExtractOutline(fontId: Int, glyphId: Int): FloatArray
+    @JvmStatic external fun nativeExtractOutlineWithWeight(fontId: Int, glyphId: Int, weight: Int): FloatArray
+    @JvmStatic external fun nativeShapeCacheClear()
+    @JvmStatic external fun nativeShapeCacheSetCapacity(maxEntries: Int)
+    @JvmStatic external fun nativeItemizeAndShapeV2(
+        text: String,
+        fontFamily: String?,
+        weight: Int,
+        italic: Boolean,
+        fontSize: Float,
+        lineHeightFactor: Float,
+        language: String?,
+        autoTateChuYokoDigits: Int,
+    ): Long
+    @JvmStatic external fun nativeLayoutLinesV2(
+        shapedHandle: Long,
+        externalMetrics: FloatArray,
+        maxHeight: Float,
+        maxWidth: Float,
+        maxLines: Int,
+        ellipsis: String?,
+        textAlign: Int,
+        columnSpacing: Float,
+        paragraphSpacing: Float,
+        firstLineIndent: Float,
+        hangingIndent: Float,
+        tabSize: Float,
+        defaultFontSize: Float,
+        defaultLineHeightFactor: Float,
+        caretThickness: Float,
+    ): Long
+    @JvmStatic external fun nativeMeasureSize(
+        shapedHandle: Long,
+        externalMetrics: FloatArray,
+        maxHeight: Float,
+        maxWidth: Float,
+        maxLines: Int,
+        columnSpacing: Float,
+        paragraphSpacing: Float,
+        defaultFontSize: Float,
+        defaultLineHeightFactor: Float,
+    ): FloatArray
     @JvmStatic external fun nativeFreeShaped(shapedHandle: Long)
     @JvmStatic external fun nativeFreeLayout(layoutHandle: Long)
 }

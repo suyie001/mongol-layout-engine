@@ -220,4 +220,136 @@ final class MongolLayoutEngineTests: XCTestCase {
             XCTAssertEqual(pages[i].byteEnd, pages[i + 1].byteStart)
         }
     }
+
+    @MainActor
+    func test06ImeRequirementsEllipsisDiagnosticsMemoryAndImageExport() throws {
+        MglFontRegistry.shared.clearAll()
+        try MglFontRegistry.shared.registerFile(
+            family: "NotoSansMongolian",
+            url: Self.fontURL,
+            isDefault: true
+        )
+
+        // Req 1: Single-column truncation with ellipsis '᠁', backgroundColor, underline & strikethrough.
+        let longCandidate = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ ᠲᠡᠦᠬᠡ ᠰᠣᠶᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠡᠲᠦ ᠥᠪ"
+        let styled = MglTextStyle(
+            fontFamily: "NotoSansMongolian",
+            fontSize: 20,
+            backgroundColor: CGColor(red: 0.99, green: 0.95, blue: 0.78, alpha: 1.0),
+            underline: true,
+            strikethrough: true
+        )
+        let ellSession = MglLayoutCoordinator.createSession(
+            text: longCandidate,
+            style: styled,
+            maxHeight: 180,
+            config: MglLayoutConfig(maxLines: 1, ellipsis: "᠁")
+        )
+        XCTAssertEqual(ellSession.result.lines.count, 1)
+        XCTAssertTrue(ellSession.result.didExceedMaxLines)
+        XCTAssertNotNil(ellSession.result.ellipsisVisual)
+        XCTAssertTrue(ellSession.result.lines[0].runs.contains(where: { $0.kind == .ellipsis }))
+
+        // Req 2: Vertical side diagnostics (wavy, dotted, solidSide) + diagnosticHitTest.
+        let diagError = MglDiagnosticRange(
+            utf16Range: NSRange(location: 0, length: 6),
+            style: .wavy,
+            color: CGColor(red: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)
+        )
+        let diagSuggest = MglDiagnosticRange(
+            utf16Range: NSRange(location: 7, length: 2),
+            style: .dotted,
+            color: CGColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 1.0)
+        )
+        let boxes = ellSession.selectionBoxes(utf16Range: diagError.utf16Range)
+        XCTAssertFalse(boxes.isEmpty)
+        let tapPoint = CGPoint(x: boxes[0].midX, y: boxes[0].midY)
+        let hitDiag = ellSession.diagnosticHitTest(point: tapPoint, in: [diagError, diagSuggest])
+        XCTAssertEqual(hitDiag, diagError)
+
+        // Req 3: measureSingleColumn & non-activating MglNSLabel properties.
+        let measured = MglLayoutCoordinator.measureSingleColumn(
+            text: longCandidate,
+            style: styled,
+            maxHeight: 180
+        )
+        XCTAssertGreaterThan(measured.width, 0)
+        XCTAssertGreaterThan(measured.height, 0)
+        XCTAssertLessThanOrEqual(measured.height, 181.0)
+
+        #if canImport(AppKit)
+        let label = MglNSLabel(
+            text: longCandidate,
+            style: styled,
+            layoutConfig: MglLayoutConfig(maxLines: 1, ellipsis: "᠁")
+        )
+        XCTAssertFalse(label.acceptsFirstResponder)
+        XCTAssertFalse(label.isOpaque)
+        #endif
+
+        // Req 4: Cache capacity control & trim/clear.
+        MglFontRegistry.shared.setShapeCacheCapacity(32)
+        MglFontRegistry.shared.clearShapeCache()
+        _ = MglGlyphPathCache.shared.path(fontId: MglFontRegistry.shared.defaultFontId!, glyphId: 7)
+        MglGlyphPathCache.shared.trim(maxEntries: 0)
+        XCTAssertEqual(MglGlyphPathCache.shared.count, 0)
+        MglGlyphPathCache.shared.trim(maxEntries: 4096)
+        MglFontRegistry.shared.setShapeCacheCapacity(512)
+
+        // Req 5: Offscreen MglImageExporter (@3x PNG card with mixed Mongolian + CJK + Emoji).
+        let exportText = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ 传统蒙古文 🎯"
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let (pngData, pixelSize) = try MglImageExporter.renderToData(
+            text: exportText,
+            style: MglTextStyle(fontFamily: "NotoSansMongolian", fontSize: 22),
+            options: MglImageExportOptions(
+                maxColumnHeight: 320,
+                padding: .all(20),
+                scale: 3.0,
+                cornerRadius: 16,
+                borderColor: CGColor(red: 0.85, green: 0.87, blue: 0.90, alpha: 1.0),
+                format: .png
+            ),
+            diagnostics: [diagError]
+        )
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        XCTAssertGreaterThan(pngData.count, 256)
+        XCTAssertEqual([UInt8](pngData.prefix(4)), [0x89, 0x50, 0x4E, 0x47]) // PNG magic
+        XCTAssertGreaterThan(pixelSize.width, 60)
+        XCTAssertGreaterThan(pixelSize.height, 60)
+        XCTAssertLessThan(elapsedMs, 200.0)
+    }
+
+    @MainActor
+    func test07V03TateChuYokoIndentsTabsLanguageAndAccessibility() throws {
+        MglFontRegistry.shared.clearAll()
+        try MglFontRegistry.shared.registerFile(
+            family: "NotoSansMongolian",
+            url: Self.fontURL,
+            isDefault: true
+        )
+
+        let style = MglTextStyle(fontFamily: "NotoSansMongolian", fontSize: 20, weight: 700, language: "MNG")
+        let session = MglLayoutCoordinator.createSession(
+            text: "12月8日\tᠮᠣᠩᠭᠣᠯ",
+            style: style,
+            maxHeight: 300,
+            config: MglLayoutConfig(firstLineIndent: 30, hangingIndent: 15, tabSize: 100, autoTateChuYokoDigits: 2)
+        )
+        XCTAssertEqual(session.result.lines.count, 1)
+        XCTAssertEqual(session.result.lines[0].runs.first?.y ?? 0, 30.0, accuracy: 0.05)
+        XCTAssertTrue(session.result.lines[0].runs.contains(where: { $0.orientation == .tateChuYoko }))
+
+        #if canImport(AppKit)
+        let label = MglNSLabel(text: "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ", style: style)
+        XCTAssertTrue(label.isAccessibilityElement())
+        XCTAssertEqual(label.accessibilityRole(), .staticText)
+        XCTAssertEqual(label.accessibilityLabel(), "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ")
+
+        let editor = MglNSTextView(text: "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ", style: style)
+        XCTAssertTrue(editor.isAccessibilityElement())
+        XCTAssertEqual(editor.accessibilityRole(), .textArea)
+        XCTAssertEqual(editor.accessibilityValue() as? String, "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ")
+        #endif
+    }
 }

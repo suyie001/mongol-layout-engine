@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use harfrust::{Buffer, Direction, Script, ShapeOptions, ShaperFont, Tag, shape};
+use harfrust::{Buffer, Direction, Feature, Language, Script, ShapeOptions, ShaperFont, Tag, shape};
 
 use crate::font_registry::{FontRecord, FontRegistry};
-use crate::segmenter::{InlineObject, RunOrientation, ScriptKind, TextRun, TextRunKind, TextSpanInput};
+use crate::segmenter::{
+    InlineObject, OpenTypeFeature, RunOrientation, ScriptKind, TextRun, TextRunKind, TextSpanInput,
+};
 
 /// A single shaped glyph produced by `harfrust`.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +30,7 @@ pub struct ShapedRun {
     pub byte_range: Range<usize>,
     pub span_index: usize,
     pub font_id: u32,
+    pub weight: u16,
     pub font_size: f32,
     pub line_height_factor: f32,
     pub units_per_em: u16,
@@ -87,7 +90,10 @@ pub struct ShapeCacheStats {
 struct ShapeCacheKey {
     registry_generation: u64,
     primary_font_id: u32,
+    weight: u16,
     script: ScriptKind,
+    language: Option<String>,
+    features: Vec<OpenTypeFeature>,
     font_size_bits: u32,
     line_height_bits: u32,
     text: String,
@@ -112,9 +118,23 @@ impl Default for ParagraphShapeCache {
 impl ParagraphShapeCache {
     pub fn new(max_entries: usize) -> Self {
         Self {
-            max_entries: max_entries.max(16),
+            max_entries,
             last_generation: 0,
             entries: HashMap::new(),
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.max_entries
+    }
+
+    /// Updates the maximum number of cached paragraph/run entries (`0` disables caching)
+    /// and releases memory immediately when shrinking below the current entry count.
+    pub fn set_capacity(&mut self, max_entries: usize) {
+        self.max_entries = max_entries;
+        if max_entries == 0 || self.entries.len() > max_entries {
+            self.entries.clear();
+            self.entries.shrink_to_fit();
         }
     }
 
@@ -128,6 +148,7 @@ impl ParagraphShapeCache {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.entries.shrink_to_fit();
     }
 
     fn ensure_generation(&mut self, generation: u64) {
@@ -191,6 +212,16 @@ pub fn shape_runs_cached(
                     RunOrientation::Rotated,
                 );
             }
+            TextRunKind::TateChuYokoFallback => {
+                push_fallback(
+                    &mut out,
+                    &mut next_fallback_id,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    RunOrientation::TateChuYoko,
+                );
+            }
             TextRunKind::Shaped(script) => {
                 let tier1_id = span
                     .font_id
@@ -215,13 +246,18 @@ pub fn shape_runs_cached(
                 let key = ShapeCacheKey {
                     registry_generation: generation,
                     primary_font_id: primary_id,
+                    weight: span.weight,
                     script,
+                    language: span.language.clone(),
+                    features: span.features.clone(),
                     font_size_bits: span.font_size.to_bits(),
                     line_height_bits: span.line_height_factor.to_bits(),
                     text: slice.to_owned(),
                 };
 
-                if let Some(cached_items) = cache.entries.get(&key) {
+                if cache.max_entries > 0
+                    && let Some(cached_items) = cache.entries.get(&key)
+                {
                     stats.hits += 1;
                     rebase_cached_items(
                         cached_items,
@@ -265,10 +301,12 @@ pub fn shape_runs_cached(
                     &mut next_fallback_id,
                 );
 
-                if cache.entries.len() >= cache.max_entries {
-                    cache.entries.clear();
+                if cache.max_entries > 0 {
+                    if cache.entries.len() >= cache.max_entries {
+                        cache.entries.clear();
+                    }
+                    cache.entries.insert(key, local_out.items);
                 }
-                cache.entries.insert(key, local_out.items);
             }
         }
     }
@@ -373,6 +411,16 @@ pub fn shape_runs(
                     run.span_index,
                     span,
                     RunOrientation::Rotated,
+                );
+            }
+            TextRunKind::TateChuYokoFallback => {
+                push_fallback(
+                    &mut out,
+                    &mut next_fallback_id,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    RunOrientation::TateChuYoko,
                 );
             }
             TextRunKind::Shaped(script) => {
@@ -556,9 +604,35 @@ fn shape_cluster_groups(
         ScriptKind::Latin => Tag::new(b"Latn"),
     };
     buffer.set_script(Script::from_iso15924_tag(tag));
+    if let Some(ref lang_str) = span.language {
+        buffer.set_language(resolve_harfrust_language(lang_str));
+    }
 
-    let shaper_font = ShaperFont::new(&record.harfrust_font);
-    if shape(&shaper_font, buffer, ShapeOptions::default()).is_err() {
+    let varied_font = if span.weight != 400 && !record.harfrust_font.axes().is_empty() {
+        Some(
+            record
+                .harfrust_font
+                .instance_builder()
+                .variations([(Tag::new(b"wght"), f32::from(span.weight.clamp(1, 1000)))])
+                .build(),
+        )
+    } else {
+        None
+    };
+    let active_font = varied_font.as_ref().unwrap_or(&record.harfrust_font);
+    let shaper_font = ShaperFont::new(active_font);
+
+    let hf_features: Vec<Feature> = span
+        .features
+        .iter()
+        .map(|f| Feature::new(Tag::new(&f.tag), f.value, ..))
+        .collect();
+    let options = if hf_features.is_empty() {
+        ShapeOptions::default()
+    } else {
+        ShapeOptions::new().features(&hf_features)
+    };
+    if shape(&shaper_font, buffer, options).is_err() {
         return None;
     }
 
@@ -668,6 +742,7 @@ fn build_shaped_run(
         byte_range,
         span_index,
         font_id: record.id,
+        weight: span.weight,
         font_size: span.font_size,
         line_height_factor: span.line_height_factor,
         units_per_em: record.units_per_em,
@@ -729,5 +804,22 @@ fn push_rotated_fallback_split_ws(
             RunOrientation::Rotated,
         );
         start = end;
+    }
+}
+
+/// Maps OpenType Mongolian-family language tags (`MNG`, `TOD`, `MCH`, `SIB`) or BCP-47 tags
+/// (`mn`, `xwo`, `mnc`, `sjo`) to `harfrust::Language` so `locl` lookups select the right script variant.
+fn resolve_harfrust_language(raw: &str) -> Option<Language> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    match upper.as_str() {
+        "MNG" => Language::new(b"mn"),
+        "TOD" => Language::new(b"xwo"),
+        "MCH" => Language::new(b"mnc"),
+        "SIB" => Language::new(b"sjo"),
+        _ => Language::new(trimmed.as_bytes()),
     }
 }

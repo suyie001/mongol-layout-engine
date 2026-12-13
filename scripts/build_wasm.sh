@@ -16,8 +16,4 @@ wasm-pack build "$ROOT_DIR/rust/mgl_wasm" \
   --release \
   --out-dir "$OUT_DIR"
 
-if command -v wasm-opt >/dev/null 2>&1; then
-  wasm-opt -Oz -o "$OUT_DIR/mgl_wasm_bg.wasm" "$OUT_DIR/mgl_wasm_bg.wasm"
-fi
-
 echo "[mgl] Built WebAssembly package in $OUT_DIR"

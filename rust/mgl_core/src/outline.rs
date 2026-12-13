@@ -154,13 +154,26 @@ impl PathSink for NormalizedSink {
     }
 }
 
-/// Extracts a 1-em normalized vector outline for `(font_id, glyph_id)` using `skrifa`.
+/// Extracts a 1-em normalized vector outline for `(font_id, glyph_id)` using `skrifa`
+/// at the font's default variation coordinates (`weight = 400`).
 ///
 /// Valid empty glyphs (such as space) return `Ok` with an empty `commands` vector and `bounds: None`.
 pub fn extract_outline(
     registry: &FontRegistry,
     font_id: u32,
     glyph_id: u32,
+) -> Result<GlyphOutline, OutlineError> {
+    extract_outline_with_weight(registry, font_id, glyph_id, 400)
+}
+
+/// Extracts a 1-em normalized vector outline for `(font_id, glyph_id)` at the requested
+/// OpenType `wght` axis coordinate (`100..=900`) when the registered font is a Variable Font.
+/// For static fonts (or `weight == 400`), uses the default font instance with zero overhead.
+pub fn extract_outline_with_weight(
+    registry: &FontRegistry,
+    font_id: u32,
+    glyph_id: u32,
+    weight: u16,
 ) -> Result<GlyphOutline, OutlineError> {
     let record = registry
         .get(font_id)
@@ -170,7 +183,20 @@ pub fn extract_outline(
         return Err(OutlineError::GlyphNotFound { font_id, glyph_id });
     }
 
-    let glyphs = record.skrifa_font.outline_glyphs();
+    let varied_font = if weight != 400 && !record.skrifa_font.axes().is_empty() {
+        Some(
+            record
+                .skrifa_font
+                .instance_builder()
+                .variations([(skrifa::Tag::new(b"wght"), f32::from(weight.clamp(1, 1000)))])
+                .build(),
+        )
+    } else {
+        None
+    };
+    let active_font = varied_font.as_ref().unwrap_or(&record.skrifa_font);
+
+    let glyphs = active_font.outline_glyphs();
     let Some(outline) = glyphs.get(GlyphId::new(glyph_id)) else {
         return Ok(GlyphOutline {
             font_id,

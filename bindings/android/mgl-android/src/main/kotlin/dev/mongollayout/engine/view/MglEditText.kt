@@ -9,6 +9,7 @@ import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -26,6 +27,18 @@ open class MglEditText @JvmOverloads constructor(
 ) : MglTextView(context, attrs, defStyleAttr) {
 
     var onTextChanged: ((String) -> Unit)? = null
+    var diagnostics: List<MglDiagnosticRange> = emptyList()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isEditable = true
+        info.text = text
+        info.setTextSelection(selectionStartIdx, selectionEndIdx)
+    }
     private val editable: Editable = Editable.Factory.getInstance().newEditable("")
     private var selectionStartIdx: Int = 0
     private var selectionEndIdx: Int = 0

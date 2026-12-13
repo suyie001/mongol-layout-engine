@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use mgl_core::{
     Affinity, ExternalMetrics, FontRegistry, LayoutConfig, OutlineCommand, ParagraphShapeCache,
     PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput, VerticalLayout,
-    VerticalLineBreaker, extract_outline, segment, shape_runs_cached,
+    VerticalLineBreaker, VerticalTextAlign, extract_outline_with_weight, measure_size,
+    segment_with_options, shape_runs_cached,
 };
 use wasm_bindgen::prelude::*;
 
@@ -84,6 +85,14 @@ impl WasmMglEngine {
         self.shape_cache.clear();
     }
 
+    pub fn shape_cache_clear(&mut self) {
+        self.shape_cache.clear();
+    }
+
+    pub fn shape_cache_set_capacity(&mut self, max_entries: usize) {
+        self.shape_cache.set_capacity(max_entries);
+    }
+
     /// Stage A: Segments & shapes `text` using the incremental paragraph cache.
     /// Returns a positive `shaped_id` handle. Free with `free_shaped`.
     pub fn itemize_and_shape(
@@ -94,6 +103,32 @@ impl WasmMglEngine {
         italic: bool,
         font_size: f32,
         line_height_factor: f32,
+    ) -> u32 {
+        self.itemize_and_shape_v2(
+            text,
+            font_family,
+            weight,
+            italic,
+            font_size,
+            line_height_factor,
+            None,
+            0,
+        )
+    }
+
+    /// Stage A (v2): Supports OpenType language tag (`MNG`/`TOD`/`MCH`/`SIB`) and automatic
+    /// Tate-chu-yoko (`auto_tate_chu_yoko_digits`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn itemize_and_shape_v2(
+        &mut self,
+        text: &str,
+        font_family: Option<String>,
+        weight: u16,
+        italic: bool,
+        font_size: f32,
+        line_height_factor: f32,
+        language: Option<String>,
+        auto_tate_chu_yoko_digits: u8,
     ) -> u32 {
         let span = TextSpanInput {
             byte_range: 0..text.len(),
@@ -108,10 +143,14 @@ impl WasmMglEngine {
                 1.2
             },
             inline_object: None,
+            language: language.filter(|s| !s.trim().is_empty()),
+            features: Vec::new(),
+            tate_chu_yoko: false,
         };
         let spans = [span];
-        let runs = segment(text, &spans);
-        let (shaped, _) = shape_runs_cached(text, &spans, &runs, &self.registry, &mut self.shape_cache);
+        let runs = segment_with_options(text, &spans, auto_tate_chu_yoko_digits);
+        let (shaped, _) =
+            shape_runs_cached(text, &spans, &runs, &self.registry, &mut self.shape_cache);
 
         let id = self.alloc_handle_id();
         self.shaped_handles.insert(
@@ -142,6 +181,7 @@ impl WasmMglEngine {
                 match fb.orientation {
                     RunOrientation::Rotated => 0.0,
                     RunOrientation::Upright => 1.0,
+                    RunOrientation::TateChuYoko => 2.0,
                 },
             ]);
         }
@@ -189,6 +229,134 @@ impl WasmMglEngine {
         let id = self.alloc_handle_id();
         self.layout_handles.insert(id, layout);
         id
+    }
+
+    /// Stage B (v2): Full v0.3 layout supporting `max_width`, `max_lines`, `ellipsis`,
+    /// `text_align`, `column_spacing`, `paragraph_spacing`, `first_line_indent`,
+    /// `hanging_indent`, and `tab_size`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layout_lines_v2(
+        &mut self,
+        shaped_id: u32,
+        ext_metrics: &[f32],
+        max_height: f32,
+        max_width: f32,
+        max_lines: u32,
+        ellipsis: Option<String>,
+        text_align: u8,
+        column_spacing: f32,
+        paragraph_spacing: f32,
+        first_line_indent: f32,
+        hanging_indent: f32,
+        tab_size: f32,
+        default_font_size: f32,
+        default_line_height_factor: f32,
+        caret_thickness: f32,
+    ) -> u32 {
+        let Some(entry) = self.shaped_handles.get(&shaped_id) else {
+            return 0;
+        };
+        let mut ext = ExternalMetrics::new();
+        for chunk in ext_metrics.chunks_exact(3) {
+            ext.insert(chunk[0] as u32, chunk[1], chunk[2]);
+        }
+        let align = match text_align {
+            1 => VerticalTextAlign::Center,
+            2 => VerticalTextAlign::End,
+            3 => VerticalTextAlign::Justify,
+            _ => VerticalTextAlign::Start,
+        };
+        let config = LayoutConfig {
+            max_height,
+            max_width: if max_width > 0.0 {
+                max_width
+            } else {
+                f32::INFINITY
+            },
+            max_lines: if max_lines > 0 {
+                Some(max_lines as usize)
+            } else {
+                None
+            },
+            ellipsis: ellipsis.filter(|s| !s.is_empty()),
+            text_align: align,
+            column_spacing: column_spacing.max(0.0),
+            paragraph_spacing: paragraph_spacing.max(0.0),
+            first_line_indent: first_line_indent.max(0.0),
+            hanging_indent: hanging_indent.max(0.0),
+            tab_size: tab_size.max(0.0),
+            default_font_size: if default_font_size > 0.0 {
+                default_font_size
+            } else {
+                16.0
+            },
+            default_line_height_factor: if default_line_height_factor > 0.0 {
+                default_line_height_factor
+            } else {
+                1.2
+            },
+            caret_thickness: if caret_thickness > 0.0 {
+                caret_thickness
+            } else {
+                2.0
+            },
+            ..LayoutConfig::default()
+        };
+        let layout = VerticalLineBreaker::layout(&entry.text, &entry.shaped, &ext, &config);
+        let id = self.alloc_handle_id();
+        self.layout_handles.insert(id, layout);
+        id
+    }
+
+    /// Lightweight pure size measurement returning `[width, height]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn measure_size(
+        &self,
+        shaped_id: u32,
+        ext_metrics: &[f32],
+        max_height: f32,
+        max_width: f32,
+        max_lines: u32,
+        column_spacing: f32,
+        paragraph_spacing: f32,
+        default_font_size: f32,
+        default_line_height_factor: f32,
+    ) -> Vec<f32> {
+        let Some(entry) = self.shaped_handles.get(&shaped_id) else {
+            return vec![0.0, 0.0];
+        };
+        let mut ext = ExternalMetrics::new();
+        for chunk in ext_metrics.chunks_exact(3) {
+            ext.insert(chunk[0] as u32, chunk[1], chunk[2]);
+        }
+        let config = LayoutConfig {
+            max_height,
+            max_width: if max_width > 0.0 {
+                max_width
+            } else {
+                f32::INFINITY
+            },
+            max_lines: if max_lines > 0 {
+                Some(max_lines as usize)
+            } else {
+                None
+            },
+            column_spacing: column_spacing.max(0.0),
+            paragraph_spacing: paragraph_spacing.max(0.0),
+            default_font_size: if default_font_size > 0.0 {
+                default_font_size
+            } else {
+                16.0
+            },
+            default_line_height_factor: if default_line_height_factor > 0.0 {
+                default_line_height_factor
+            } else {
+                1.2
+            },
+            ..LayoutConfig::default()
+        };
+        let sz = measure_size(&entry.text, &entry.shaped, &ext, &config);
+        vec![sz.width, sz.height]
     }
 
     /// Returns packed flat layout snapshot (7-float header + lines + 14-float runs + glyphs).
@@ -302,7 +470,13 @@ impl WasmMglEngine {
 
     /// Returns packed `[ok, units_per_em, verb_count, verbs..., coords...]`.
     pub fn extract_outline(&self, font_id: u32, glyph_id: u32) -> Vec<f32> {
-        let Ok(outline) = extract_outline(&self.registry, font_id, glyph_id) else {
+        self.extract_outline_with_weight(font_id, glyph_id, 400)
+    }
+
+    /// Returns packed `[ok, units_per_em, verb_count, verbs..., coords...]` at Variable Font `weight`.
+    pub fn extract_outline_with_weight(&self, font_id: u32, glyph_id: u32, weight: u16) -> Vec<f32> {
+        let Ok(outline) = extract_outline_with_weight(&self.registry, font_id, glyph_id, weight)
+        else {
             return vec![0.0];
         };
         let mut verbs = Vec::with_capacity(outline.commands.len());
@@ -378,6 +552,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                     central_spine_em,
                     orientation,
                     glyphs,
+                    ..
                 } => {
                     let gs = total_glyphs;
                     for g in glyphs {
@@ -398,6 +573,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                         match orientation {
                             RunOrientation::Rotated => 0.0,
                             RunOrientation::Upright => 1.0,
+                            RunOrientation::TateChuYoko => 2.0,
                         },
                         *font_id as f32,
                         *font_size,
@@ -415,6 +591,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                     match orientation {
                         RunOrientation::Rotated => 0.0,
                         RunOrientation::Upright => 1.0,
+                        RunOrientation::TateChuYoko => 2.0,
                     },
                     *fallback_id as f32,
                     *font_size,
@@ -433,6 +610,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                     match orientation {
                         RunOrientation::Rotated => 0.0,
                         RunOrientation::Upright => 1.0,
+                        RunOrientation::TateChuYoko => 2.0,
                     },
                     0.0,
                     *font_size,
