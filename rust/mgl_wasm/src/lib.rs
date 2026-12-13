@@ -183,6 +183,7 @@ impl WasmMglEngine {
             } else {
                 2.0
             },
+            ..LayoutConfig::default()
         };
         let layout = VerticalLineBreaker::layout(&entry.text, &entry.shaped, &ext, &config);
         let id = self.alloc_handle_id();
@@ -318,6 +319,7 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                     font_size,
                     orientation,
                     glyphs,
+                    ..
                 } => {
                     let gs = total_glyphs;
                     for g in glyphs {
@@ -363,6 +365,20 @@ fn pack_layout(layout: &VerticalLayout) -> Vec<f32> {
                 PositionedRunKind::InlineObject { object_id } => {
                     (2.0, 1.0, *object_id as f32, 0.0, 0.0, 0.0)
                 }
+                PositionedRunKind::Ellipsis {
+                    font_size,
+                    orientation,
+                } => (
+                    3.0,
+                    match orientation {
+                        RunOrientation::Rotated => 0.0,
+                        RunOrientation::Upright => 1.0,
+                    },
+                    0.0,
+                    *font_size,
+                    0.0,
+                    0.0,
+                ),
             };
 
             run_data.extend_from_slice(&[

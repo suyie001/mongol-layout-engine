@@ -35,6 +35,8 @@ pub struct ShapedRun {
     pub ascent: f32,
     /// Scaled descender in logical pixels (negative).
     pub descent: f32,
+    /// Font's vertical spine center offset in em units for rotated Mongolian alignment.
+    pub central_spine_em: f32,
     pub orientation: RunOrientation,
     pub glyphs: Vec<ShapedGlyph>,
 }
@@ -177,6 +179,16 @@ pub fn shape_runs_cached(
                     run.span_index,
                     span,
                     RunOrientation::Upright,
+                );
+            }
+            TextRunKind::RotatedFallback => {
+                push_fallback(
+                    &mut out,
+                    &mut next_fallback_id,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    RunOrientation::Rotated,
                 );
             }
             TextRunKind::Shaped(script) => {
@@ -351,6 +363,16 @@ pub fn shape_runs(
                     run.span_index,
                     span,
                     RunOrientation::Upright,
+                );
+            }
+            TextRunKind::RotatedFallback => {
+                push_fallback(
+                    &mut out,
+                    &mut next_fallback_id,
+                    run.byte_range.clone(),
+                    run.span_index,
+                    span,
+                    RunOrientation::Rotated,
                 );
             }
             TextRunKind::Shaped(script) => {
@@ -623,6 +645,7 @@ fn build_shaped_run(
         units_per_em: record.units_per_em,
         ascent: record.ascent * scale,
         descent: record.descent * scale,
+        central_spine_em: record.central_spine_em,
         orientation: RunOrientation::Rotated,
         glyphs,
     }

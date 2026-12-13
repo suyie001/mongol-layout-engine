@@ -106,6 +106,46 @@ final class MglFfiBindings {
     caret_thickness,
   );
 
+  ffi.Pointer<raw.MglLayoutHandle> mgl_layout_lines_v2(
+    ffi.Pointer<raw.MglShapedHandle> shaped,
+    ffi.Pointer<raw.MglExternalMetricC> external,
+    int external_len,
+    ffi.Pointer<raw.MglLayoutConfigC> config,
+  ) => raw.mgl_layout_lines_v2(shaped, external, external_len, config);
+
+  raw.MglSizeC mgl_measure_size(
+    ffi.Pointer<raw.MglShapedHandle> shaped,
+    ffi.Pointer<raw.MglExternalMetricC> external,
+    int external_len,
+    ffi.Pointer<raw.MglLayoutConfigC> config,
+  ) => raw.mgl_measure_size(shaped, external, external_len, config);
+
+  ffi.Pointer<raw.MglPageListHandle> mgl_paginate(
+    ffi.Pointer<raw.MglShapedHandle> shaped,
+    ffi.Pointer<raw.MglExternalMetricC> external,
+    int external_len,
+    double page_width,
+    double page_height,
+    ffi.Pointer<raw.MglLayoutConfigC> config,
+  ) => raw.mgl_paginate(
+    shaped,
+    external,
+    external_len,
+    page_width,
+    page_height,
+    config,
+  );
+
+  int mgl_page_list_len(ffi.Pointer<raw.MglPageListHandle> handle) =>
+      raw.mgl_page_list_len(handle);
+
+  ffi.Pointer<raw.MglPageSliceC> mgl_page_list_ptr(
+    ffi.Pointer<raw.MglPageListHandle> handle,
+  ) => raw.mgl_page_list_ptr(handle);
+
+  void mgl_page_list_free(ffi.Pointer<raw.MglPageListHandle> handle) =>
+      raw.mgl_page_list_free(handle);
+
   raw.MglLayoutViewC mgl_layout_view(ffi.Pointer<raw.MglLayoutHandle> handle) =>
       raw.mgl_layout_view(handle);
 

@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use skrifa::FontRef;
+use skrifa::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use skrifa::raw::TableProvider;
 
 /// Errors returned when registering or validating a font.
@@ -42,6 +43,9 @@ pub struct FontRecord {
     pub descent: f32,
     /// Typographic / hhea line gap in font units.
     pub line_gap: f32,
+    /// Vertical center axis offset in em units (`(y_min + y_max) * 0.5 / upem`) used to align
+    /// rotated Mongolian glyphs along the column's `center_baseline_x`.
+    pub central_spine_em: f32,
     pub skrifa_font: skrifa::font::Font,
     pub harfrust_font: harfrust::Font,
 }
@@ -59,6 +63,7 @@ impl fmt::Debug for FontRecord {
             .field("ascent", &self.ascent)
             .field("descent", &self.descent)
             .field("line_gap", &self.line_gap)
+            .field("central_spine_em", &self.central_spine_em)
             .finish()
     }
 }
@@ -168,6 +173,8 @@ impl FontRegistry {
             .ok_or_else(|| FontError::InvalidFont("failed to build harfrust Font".into()))?;
 
         let (ascent, descent, line_gap) = extract_line_metrics(&skrifa_font, units_per_em);
+        let central_spine_em =
+            compute_central_spine_em(&skrifa_font, units_per_em, ascent, descent);
 
         let id = self.allocate_id();
         let record = FontRecord {
@@ -182,6 +189,7 @@ impl FontRegistry {
             ascent,
             descent,
             line_gap,
+            central_spine_em,
             skrifa_font,
             harfrust_font,
         };
@@ -353,6 +361,92 @@ fn extract_line_metrics(font: &skrifa::font::Font, units_per_em: u16) -> (f32, f
         let upem = f32::from(units_per_em.max(1));
         (upem * 0.8, -upem * 0.2, 0.0)
     }
+}
+
+struct SpineBoundsSink {
+    min_y: f32,
+    max_y: f32,
+    has_points: bool,
+}
+
+impl SpineBoundsSink {
+    fn new() -> Self {
+        Self {
+            min_y: f32::INFINITY,
+            max_y: f32::NEG_INFINITY,
+            has_points: false,
+        }
+    }
+
+    #[inline]
+    fn record_y(&mut self, y: f32) {
+        self.has_points = true;
+        if y < self.min_y {
+            self.min_y = y;
+        }
+        if y > self.max_y {
+            self.max_y = y;
+        }
+    }
+}
+
+impl PathSink for SpineBoundsSink {
+    fn move_to(&mut self, _x: f32, y: f32) {
+        self.record_y(y);
+    }
+    fn line_to(&mut self, _x: f32, y: f32) {
+        self.record_y(y);
+    }
+    fn quad_to(&mut self, _cx0: f32, cy0: f32, _x: f32, y: f32) {
+        self.record_y(cy0);
+        self.record_y(y);
+    }
+    fn curve_to(&mut self, _cx0: f32, cy0: f32, _cx1: f32, cy1: f32, _x: f32, y: f32) {
+        self.record_y(cy0);
+        self.record_y(cy1);
+        self.record_y(y);
+    }
+    fn close(&mut self) {}
+}
+
+fn compute_central_spine_em(
+    font: &skrifa::font::Font,
+    units_per_em: u16,
+    ascent: f32,
+    descent: f32,
+) -> f32 {
+    const DEFAULT_CENTRAL_SPINE_EM: f32 = 0.40;
+    let upem = f32::from(units_per_em.max(1));
+
+    // 1. Prefer U+180A (Mongolian Nirugu) outline vertical midpoint in horizontal coordinates.
+    if let Some(gid) = font
+        .charmap()
+        .map_unicode('\u{180A}')
+        .filter(|gid| gid.to_u32() != 0)
+        && let Some(outline) = font.outline_glyphs().get(gid)
+    {
+        let mut sink = SpineBoundsSink::new();
+        let options = DrawOptions::new();
+        if outline
+            .draw(&options, DrawMemory::Scratch, &mut sink)
+            .is_ok()
+            && sink.has_points
+        {
+            let mid = (sink.min_y + sink.max_y) * 0.5 / upem;
+            if mid.is_finite() {
+                return mid;
+            }
+        }
+    }
+
+    // 2. Fall back to typographic / hhea vertical midpoint (ascent + descent) * 0.5 / upem.
+    let metric_mid = (ascent + descent) * 0.5 / upem;
+    if metric_mid.is_finite() && (ascent != 0.0 || descent != 0.0) {
+        return metric_mid;
+    }
+
+    // 3. Final fallback default.
+    DEFAULT_CENTRAL_SPINE_EM
 }
 
 #[cfg(test)]

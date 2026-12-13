@@ -12,9 +12,13 @@ export 'src/layout/vertical_layout_coordinator.dart'
         MglLayoutResult,
         MglLayoutRun,
         MglLayoutSession,
+        MglPageSlice,
+        MglPaginator,
         MglRunKind,
         MglRunOrientation,
-        VerticalLayoutCoordinator;
+        VerticalLayoutCoordinator,
+        VerticalTextAlign;
+export 'src/painting/mgl_text_painter.dart' show MglTextPainter;
 export 'src/rendering/glyph_path_cache.dart' show GlyphPathCache;
 export 'src/rendering/render_vertical_editable.dart'
     show RenderVerticalEditable;

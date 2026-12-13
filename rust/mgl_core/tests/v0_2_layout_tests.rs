@@ -1,0 +1,409 @@
+use std::path::PathBuf;
+
+use mgl_core::{
+    ExternalMetrics, FontRegistry, LayoutConfig, PositionedRunKind, VerticalLineBreaker,
+    VerticalTextAlign, segment_plain_text, shape_runs,
+};
+
+fn load_noto_mongolian() -> FontRegistry {
+    let font_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/fonts/NotoSansMongolian-Regular.ttf");
+    let bytes = std::fs::read(&font_path).expect("NotoSansMongolian-Regular.ttf must exist");
+    let mut reg = FontRegistry::new();
+    reg.register("NotoSansMongolian".into(), 400, false, bytes)
+        .expect("register NotoSansMongolian");
+    reg
+}
+
+#[test]
+fn dynamic_central_spine_em_computed_from_nirugu_and_propagated() {
+    let reg = load_noto_mongolian();
+    let fid = reg.default_font_id().expect("default font");
+    let rec = reg.get(fid).expect("font record");
+    // Noto Sans Mongolian U+180A Nirugu bbox y = [364, 444], upem = 1000 => ~0.404
+    assert!(
+        (rec.central_spine_em - 0.404).abs() < 0.02,
+        "expected central_spine_em near 0.404, got {}",
+        rec.central_spine_em
+    );
+
+    let text = "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+    let layout = VerticalLineBreaker::layout(
+        text,
+        &shaped,
+        &ExternalMetrics::new(),
+        &LayoutConfig {
+            max_height: 300.0,
+            default_font_size: 20.0,
+            ..LayoutConfig::default()
+        },
+    );
+
+    let mut checked = false;
+    for line in &layout.lines {
+        for run in &line.runs {
+            if let PositionedRunKind::Glyphs {
+                central_spine_em, ..
+            } = run.kind
+            {
+                assert!((central_spine_em - rec.central_spine_em).abs() < 1e-5);
+                checked = true;
+            }
+        }
+    }
+    assert!(checked, "expected at least one Glyphs run");
+}
+
+#[test]
+fn max_lines_and_ellipsis_truncation() {
+    let reg = load_noto_mongolian();
+    let text = "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ  бол ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠲᠡᠦᠬᠡ ᠰᠣᠶᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠡᠲᠦ ᠥᠪ ᠮᠥᠨ ᠃";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+
+    let cfg = LayoutConfig {
+        max_height: 120.0,
+        max_lines: Some(2),
+        ellipsis: Some("᠁".into()),
+        default_font_size: 20.0,
+        ..LayoutConfig::default()
+    };
+    let layout = VerticalLineBreaker::layout(text, &shaped, &ExternalMetrics::new(), &cfg);
+
+    assert!(layout.did_exceed_max_lines);
+    assert_eq!(layout.lines.len(), 2);
+    assert!(layout.consumed_byte_end < text.len());
+    assert!(text.is_char_boundary(layout.consumed_byte_end));
+
+    let last_line = layout.lines.last().unwrap();
+    assert!(
+        matches!(
+            last_line.runs.last().map(|r| &r.kind),
+            Some(PositionedRunKind::Ellipsis { .. })
+        ),
+        "expected trailing Ellipsis run on last line"
+    );
+    assert!(
+        last_line.height <= 120.0 + 1e-2,
+        "last line with ellipsis should stay within max_height, got {}",
+        last_line.height
+    );
+}
+
+#[test]
+fn justify_stretches_ascii_space_but_never_nnbsp_or_final_or_hard_break_lines() {
+    let reg = load_noto_mongolian();
+    // Line 1: soft-wrapped with internal U+0020 and U+202F NNBSP
+    // Line 2: hard break '\n'
+    // Line 3: final line
+    let text = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ ᠰᠣᠶᠣᠯ ᠲᠡᠦᠬᠡ\nᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ\nᠰᠠᠶᠢᠨ ᠪᠠᠶᠢᠨ᠎ᠠ";
+    let (spans, runs) = segment_plain_text(text, 18.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+
+    let max_h = 180.0;
+    let start_layout = VerticalLineBreaker::layout(
+        text,
+        &shaped,
+        &ExternalMetrics::new(),
+        &LayoutConfig {
+            max_height: max_h,
+            text_align: VerticalTextAlign::Start,
+            default_font_size: 18.0,
+            ..LayoutConfig::default()
+        },
+    );
+    let justify_layout = VerticalLineBreaker::layout(
+        text,
+        &shaped,
+        &ExternalMetrics::new(),
+        &LayoutConfig {
+            max_height: max_h,
+            text_align: VerticalTextAlign::Justify,
+            default_font_size: 18.0,
+            ..LayoutConfig::default()
+        },
+    );
+
+    assert_eq!(start_layout.lines.len(), justify_layout.lines.len());
+    assert!(justify_layout.lines.len() >= 3);
+
+    // Column 0 is soft-wrapped and has internal ASCII spaces: must stretch to max_height.
+    let col0_start = &start_layout.lines[0];
+    let col0_just = &justify_layout.lines[0];
+    assert_eq!(col0_just.range_with_break.end, col0_just.byte_range.end);
+    assert!(
+        (col0_just.height - max_h).abs() < 1e-2,
+        "soft-wrapped column 0 should justify to {max_h}, got {}",
+        col0_just.height
+    );
+
+    // Verify U+202F (NNBSP) cluster advance was NOT stretched.
+    let nnbsp_adv_start = find_cluster_advance(text, col0_start, "\u{202F}");
+    let nnbsp_adv_just = find_cluster_advance(text, col0_just, "\u{202F}");
+    assert!(nnbsp_adv_start.is_some() && nnbsp_adv_just.is_some());
+    assert!(
+        (nnbsp_adv_start.unwrap() - nnbsp_adv_just.unwrap()).abs() < 1e-4,
+        "U+202F NNBSP must never be stretched by Justify"
+    );
+
+    // Hard-break lines and final line must NOT be stretched.
+    for (s, j) in start_layout.lines.iter().zip(justify_layout.lines.iter()) {
+        let is_hard = s.range_with_break.end > s.byte_range.end;
+        let is_last = s.line_index + 1 == start_layout.lines.len();
+        if is_hard || is_last {
+            assert!(
+                (s.height - j.height).abs() < 1e-4,
+                "line {} (hard={is_hard}, last={is_last}) must not justify",
+                s.line_index
+            );
+        }
+    }
+}
+
+fn find_cluster_advance(
+    text: &str,
+    line: &mgl_core::VerticalLineMetrics,
+    needle: &str,
+) -> Option<f32> {
+    for run in &line.runs {
+        if let PositionedRunKind::Glyphs { glyphs, .. } = &run.kind {
+            for g in glyphs {
+                if &text[g.cluster_start..g.cluster_end] == needle {
+                    return Some(g.advance);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn kinsoku_prevents_forbidden_punctuation_at_column_start_or_end() {
+    let reg = load_noto_mongolian();
+    // Test Mongolian punctuation (᠂ ᠃) and CJK punctuation (。 ， 《) across many column heights.
+    let text = "ᠮᠣᠩᠭᠣᠯ ᠪᠢᠴᠢᠭ᠂ ᠲᠡᠦᠬᠡ᠃ 汉字测试，蒙古文排版。 《标题》测试文本。";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+
+    let line_start_forbidden = ['᠂', '᠃', '᠄', '᠅', '，', '。', '、', '》', '」', '）'];
+    let line_end_forbidden = ['《', '「', '『', '（', '(', '['];
+
+    for h in [60.0f32, 75.0, 90.0, 105.0, 120.0, 140.0] {
+        let layout = VerticalLineBreaker::layout(
+            text,
+            &shaped,
+            &ExternalMetrics::new(),
+            &LayoutConfig {
+                max_height: h,
+                default_font_size: 20.0,
+                ..LayoutConfig::default()
+            },
+        );
+
+        for line in &layout.lines {
+            let slice = &text[line.byte_range.clone()];
+            if let Some(first_ch) = slice.chars().next() {
+                assert!(
+                    !line_start_forbidden.contains(&first_ch),
+                    "line {} at max_height={h} started with forbidden punctuation '{first_ch}' in slice {slice:?}",
+                    line.line_index
+                );
+            }
+            if line.line_index + 1 < layout.lines.len()
+                && let Some(last_ch) = slice.trim_end().chars().next_back()
+            {
+                assert!(
+                    !line_end_forbidden.contains(&last_ch),
+                    "line {} at max_height={h} ended with forbidden opening punctuation '{last_ch}' in slice {slice:?}",
+                    line.line_index
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn column_spacing_paragraph_spacing_and_center_end_alignment() {
+    let reg = load_noto_mongolian();
+    let text = "ᠮᠣᠩᠭᠣᠯ\nᠪᠢᠴᠢᠭ";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+
+    let cfg = LayoutConfig {
+        max_height: 200.0,
+        text_align: VerticalTextAlign::Center,
+        column_spacing: 6.0,
+        paragraph_spacing: 10.0,
+        default_font_size: 20.0,
+        ..LayoutConfig::default()
+    };
+    let layout = VerticalLineBreaker::layout(text, &shaped, &ExternalMetrics::new(), &cfg);
+    assert_eq!(layout.lines.len(), 2);
+
+    // Column 1 X = col0.width + column_spacing (6) + paragraph_spacing (10)
+    let expected_x1 = layout.lines[0].width + 16.0;
+    assert!((layout.lines[1].x - expected_x1).abs() < 1e-4);
+    // Total width must NOT include trailing spacing after the last column
+    assert!((layout.width - layout.lines[1].right()).abs() < 1e-4);
+
+    // Center alignment shifts first run's y to (200 - line.height) / 2
+    let col0 = &layout.lines[0];
+    let expected_top = (200.0 - col0.height) * 0.5;
+    assert!((col0.runs[0].y - expected_top).abs() < 1e-3);
+    // Caret at byte 0 must match the shifted top Y
+    let caret0 = layout.caret_rect(0);
+    assert!((caret0.y - expected_top).abs() < 1e-3);
+}
+
+#[test]
+fn measure_size_matches_full_layout_and_layout_page_stops_early() {
+    let reg = load_noto_mongolian();
+    let text = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ ᠲᠡᠦᠬᠡ ᠰᠣᠶᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠡᠲᠦ ᠥᠪ ᠮᠥᠨ ᠃ 汉字测试 Flutter 2026";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+    let ext = ExternalMetrics::new();
+
+    let cfg = LayoutConfig {
+        max_height: 150.0,
+        column_spacing: 4.0,
+        default_font_size: 20.0,
+        ..LayoutConfig::default()
+    };
+    let full = VerticalLineBreaker::layout(text, &shaped, &ext, &cfg);
+    let measured = mgl_core::measure_size(text, &shaped, &ext, &cfg);
+    assert!(
+        (full.width - measured.width).abs() < 1e-2,
+        "width mismatch: full={}, measured={}",
+        full.width,
+        measured.width
+    );
+    assert!(
+        (full.height - measured.height).abs() < 1e-2,
+        "height mismatch: full={}, measured={}",
+        full.height,
+        measured.height
+    );
+
+    // layout_page with tight width budget stops early and returns a valid UTF-8 byte cursor
+    let page = VerticalLineBreaker::layout_page(text, &shaped, &ext, 60.0, 150.0, &cfg);
+    assert!(page.did_exceed_max_lines);
+    assert!(page.width <= 60.0 + 1e-2);
+    assert!(page.consumed_byte_end > 0 && page.consumed_byte_end < text.len());
+    assert!(text.is_char_boundary(page.consumed_byte_end));
+}
+
+#[test]
+fn paginate_100k_chars_seamless_coverage_and_performance() {
+    let reg = load_noto_mongolian();
+    let base_para =
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ ᠲᠡᠦᠬᠡ ᠰᠣᠶᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠡᠲᠦ ᠥᠪ ᠮᠥᠨ᠃ 汉字排版测试，蒙古文阅读器分页。\n";
+    let base_chars = base_para.chars().count();
+    let repeats = (100_000 / base_chars) + 1;
+    let mut chapter = String::with_capacity(base_para.len() * repeats);
+    for _ in 0..repeats {
+        chapter.push_str(base_para);
+    }
+    assert!(chapter.chars().count() >= 100_000);
+
+    let cfg = LayoutConfig {
+        max_height: 600.0,
+        column_spacing: 4.0,
+        paragraph_spacing: 8.0,
+        default_font_size: 18.0,
+        ..LayoutConfig::default()
+    };
+
+    let t0 = std::time::Instant::now();
+    let pages = mgl_core::paginate_text(&chapter, 360.0, 600.0, &cfg, &reg, &ExternalMetrics::new());
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    assert!(pages.len() > 10, "expected many pages for 100k chars, got {}", pages.len());
+    assert_eq!(pages.first().unwrap().byte_start, 0);
+    assert_eq!(pages.last().unwrap().byte_end, chapter.len());
+
+    let mut total_bytes = 0usize;
+    for (idx, p) in pages.iter().enumerate() {
+        assert_eq!(p.page_index, idx);
+        assert!(p.byte_start < p.byte_end, "page {idx} must be non-empty");
+        assert!(chapter.is_char_boundary(p.byte_start));
+        assert!(chapter.is_char_boundary(p.byte_end));
+        assert!(p.line_count >= 1);
+        if idx > 0 {
+            assert_eq!(
+                pages[idx - 1].byte_end,
+                p.byte_start,
+                "gap or overlap between page {} and {idx}",
+                idx - 1
+            );
+        }
+        total_bytes += p.byte_end - p.byte_start;
+    }
+    assert_eq!(total_bytes, chapter.len());
+
+    if !cfg!(debug_assertions) {
+        assert!(
+            elapsed_ms < 50.0,
+            "100k-char pagination took {elapsed_ms:.2} ms (target < 50 ms in release)"
+        );
+    }
+}
+
+#[test]
+fn cjk_vertical_punctuation_rotates_brackets_and_dashes_while_keeping_ideographs_upright() {
+    let reg = load_noto_mongolian();
+    let text = "《蒙古秘史》（第一卷）——传统……，。";
+    let (spans, runs) = segment_plain_text(text, 20.0);
+    let shaped = shape_runs(text, &spans, &runs, &reg);
+
+    // Every paired bracket/dash/ellipsis must be Rotated fallback; ideographs and ， 。 stay Upright.
+    let mut rotated_chars = Vec::new();
+    let mut upright_chars = Vec::new();
+    for fb in &shaped.fallback_runs {
+        let s = &text[fb.byte_range.clone()];
+        match fb.orientation {
+            mgl_core::RunOrientation::Rotated => rotated_chars.push(s),
+            mgl_core::RunOrientation::Upright => upright_chars.push(s),
+        }
+    }
+    assert_eq!(
+        rotated_chars,
+        vec!["《", "》", "（", "）", "—", "—", "…", "…"]
+    );
+    assert_eq!(
+        upright_chars,
+        vec!["蒙", "古", "秘", "史", "第", "一", "卷", "传", "统", "，", "。"]
+    );
+
+    // Verify `——` never splits across two columns across tight heights.
+    for h in [65.0f32, 85.0, 105.0, 130.0] {
+        let layout = VerticalLineBreaker::layout(
+            text,
+            &shaped,
+            &ExternalMetrics::new(),
+            &LayoutConfig {
+                max_height: h,
+                default_font_size: 20.0,
+                ..LayoutConfig::default()
+            },
+        );
+        for line in &layout.lines {
+            let slice = &text[line.byte_range.clone()];
+            assert!(
+                !slice.ends_with('—') || slice.ends_with("——"),
+                "double em-dash '——' was split across columns at max_height={h}: {slice:?}"
+            );
+            assert!(
+                !slice.starts_with('》') && !slice.starts_with('）'),
+                "closing bracket landed at column start at max_height={h}: {slice:?}"
+            );
+            if line.line_index + 1 < layout.lines.len() {
+                assert!(
+                    !slice.ends_with('《') && !slice.ends_with('（'),
+                    "opening bracket stranded at column bottom at max_height={h}: {slice:?}"
+                );
+            }
+        }
+    }
+}

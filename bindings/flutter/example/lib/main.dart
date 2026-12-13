@@ -83,7 +83,7 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
       scrollBehavior: const _MglScrollBehavior(),
       theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo),
       home: DefaultTabController(
-        length: 4,
+        length: 5,
         child: Scaffold(
           appBar: AppBar(
             title: const Text('mongol_layout_engine Showcase'),
@@ -94,6 +94,7 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                 Tab(text: '千字长文横滑'),
                 Tab(text: '可选文本'),
                 Tab(text: '竖排编辑器'),
+                Tab(text: '电子书分页'),
               ],
             ),
           ),
@@ -267,6 +268,12 @@ class _MglUiExampleAppState extends State<MglUiExampleApp> {
                             ],
                           ),
                         ),
+                        // Tab 5: 10,000+ char E-book Paginator Demo
+                        _ShowcaseCard(
+                          child: _EbookPaginationDemo(
+                            fontFamily: _activeFamily,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -367,4 +374,281 @@ class _ShowcaseCard extends StatelessWidget {
       child: child,
     );
   }
+}
+
+class _EbookPaginationDemo extends StatefulWidget {
+  const _EbookPaginationDemo({required this.fontFamily});
+
+  final String fontFamily;
+
+  @override
+  State<_EbookPaginationDemo> createState() => _EbookPaginationDemoState();
+}
+
+class _EbookPaginationDemoState extends State<_EbookPaginationDemo> {
+  static final String _chapterText = _buildChapter();
+
+  static String _buildChapter() {
+    const para =
+        'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ ᠲᠡᠦᠬᠡ ᠰᠣᠶᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠡᠲᠦ ᠥᠪ ᠮᠥᠨ᠃ '
+        '传统蒙古文电子书流式分页演示，支持标点避头尾与列内两端对齐。 '
+        'ᠬᠦᠮᠦᠨ ᠪᠦᠷ ᠲᠥᠷᠥᠵᠦ ᠮᠡᠨᠳᠡᠯᠡᠬᠦ ᠡᠷᠬᠡ ᠴᠢᠯᠥᠭᠡ ᠲᠡᠢ᠂ '
+        'Flutter 2026 Reading Engine.\n';
+    return List<String>.filled(90, para).join();
+  }
+
+  final PageController _pageController = PageController();
+  double _fontSize = 20.0;
+  double _columnSpacing = 6.0;
+  int _currentPage = 0;
+
+  Size _lastViewport = Size.zero;
+  double _lastFontSize = -1;
+  double _lastColSpacing = -1;
+  String _lastFamily = '';
+  List<MglPageSlice> _pages = const <MglPageSlice>[];
+  double _paginateMs = 0.0;
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _ensurePaginated(Size viewport) {
+    if (viewport.width < 40 || viewport.height < 40) return;
+    if ((_lastViewport.width - viewport.width).abs() < 1 &&
+        (_lastViewport.height - viewport.height).abs() < 1 &&
+        _lastFontSize == _fontSize &&
+        _lastColSpacing == _columnSpacing &&
+        _lastFamily == widget.fontFamily) {
+      return;
+    }
+
+    final sw = Stopwatch()..start();
+    final slices = MglPaginator.paginate(
+      text: _chapterText,
+      style: TextStyle(
+        fontFamily: widget.fontFamily,
+        fontSize: _fontSize,
+        color: Colors.black87,
+      ),
+      pageWidth: viewport.width,
+      pageHeight: viewport.height,
+      columnSpacing: _columnSpacing,
+      paragraphSpacing: 10.0,
+    );
+    sw.stop();
+
+    _lastViewport = viewport;
+    _lastFontSize = _fontSize;
+    _lastColSpacing = _columnSpacing;
+    _lastFamily = widget.fontFamily;
+    _pages = slices;
+    _paginateMs = sw.elapsedMicroseconds / 1000.0;
+    if (_currentPage >= _pages.length && _pages.isNotEmpty) {
+      _currentPage = _pages.length - 1;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 12,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '字数: ${_chapterText.length} | 页数: ${_pages.length} | 分页耗时: ${_paginateMs.toStringAsFixed(2)} ms',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade800),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('字号', style: TextStyle(fontSize: 12)),
+                SizedBox(
+                  width: 110,
+                  child: Slider(
+                    value: _fontSize,
+                    min: 14,
+                    max: 28,
+                    divisions: 7,
+                    onChanged: (v) => setState(() => _fontSize = v),
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('列距', style: TextStyle(fontSize: 12)),
+                SizedBox(
+                  width: 100,
+                  child: Slider(
+                    value: _columnSpacing,
+                    min: 0,
+                    max: 16,
+                    divisions: 8,
+                    onChanged: (v) => setState(() => _columnSpacing = v),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final pageSize = Size(
+                constraints.maxWidth,
+                constraints.maxHeight,
+              );
+              _ensurePaginated(pageSize);
+              if (_pages.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return PageView.builder(
+                controller: _pageController,
+                itemCount: _pages.length,
+                onPageChanged: (index) => setState(() => _currentPage = index),
+                itemBuilder: (context, index) {
+                  final slice = _pages[index];
+                  final pageText = _chapterText.substring(
+                    slice.utf16Start,
+                    slice.utf16End,
+                  );
+                  return _MongolReaderPage(
+                    text: pageText,
+                    style: TextStyle(
+                      fontFamily: widget.fontFamily,
+                      fontSize: _fontSize,
+                      color: Colors.black87,
+                    ),
+                    columnSpacing: _columnSpacing,
+                    paragraphSpacing: 10.0,
+                    viewport: pageSize,
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Text(
+              '第 ${_pages.isEmpty ? 0 : _currentPage + 1} / ${_pages.length} 页',
+              style: const TextStyle(fontSize: 12),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Slider(
+                value: _pages.length <= 1
+                    ? 0
+                    : _currentPage.clamp(0, _pages.length - 1).toDouble(),
+                min: 0,
+                max: _pages.length <= 1 ? 1 : (_pages.length - 1).toDouble(),
+                onChanged: _pages.length <= 1
+                    ? null
+                    : (v) {
+                        final target = v.round();
+                        setState(() => _currentPage = target);
+                        _pageController.jumpToPage(target);
+                      },
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _MongolReaderPage extends StatefulWidget {
+  const _MongolReaderPage({
+    required this.text,
+    required this.style,
+    required this.columnSpacing,
+    required this.paragraphSpacing,
+    required this.viewport,
+  });
+
+  final String text;
+  final TextStyle style;
+  final double columnSpacing;
+  final double paragraphSpacing;
+  final Size viewport;
+
+  @override
+  State<_MongolReaderPage> createState() => _MongolReaderPageState();
+}
+
+class _MongolReaderPageState extends State<_MongolReaderPage> {
+  MglTextPainter? _painter;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildPainter();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MongolReaderPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text ||
+        oldWidget.style != widget.style ||
+        oldWidget.columnSpacing != widget.columnSpacing ||
+        oldWidget.paragraphSpacing != widget.paragraphSpacing ||
+        oldWidget.viewport != widget.viewport) {
+      _rebuildPainter();
+    }
+  }
+
+  void _rebuildPainter() {
+    _painter?.dispose();
+    final p = MglTextPainter(
+      text: TextSpan(text: widget.text, style: widget.style),
+      defaultStyle: widget.style,
+      textAlign: VerticalTextAlign.justify,
+      columnSpacing: widget.columnSpacing,
+      paragraphSpacing: widget.paragraphSpacing,
+    );
+    p.layout(maxHeight: widget.viewport.height, maxWidth: widget.viewport.width);
+    _painter = p;
+  }
+
+  @override
+  void dispose() {
+    _painter?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final painter = _painter;
+    if (painter == null) return const SizedBox.shrink();
+    return CustomPaint(
+      size: widget.viewport,
+      painter: _MglPageCanvasPainter(painter),
+    );
+  }
+}
+
+class _MglPageCanvasPainter extends CustomPainter {
+  const _MglPageCanvasPainter(this.textPainter);
+
+  final MglTextPainter textPainter;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    textPainter.paint(canvas, Offset.zero);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MglPageCanvasPainter oldDelegate) =>
+      !identical(oldDelegate.textPainter, textPainter);
 }

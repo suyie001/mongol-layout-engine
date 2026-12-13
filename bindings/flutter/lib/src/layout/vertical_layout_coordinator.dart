@@ -16,7 +16,46 @@ import 'utf8_utf16_mapper.dart';
 enum MglRunOrientation { rotated, upright }
 
 /// Kind of run inside a [MglLayoutLine].
-enum MglRunKind { glyphs, fallback, inlineObject }
+enum MglRunKind { glyphs, fallback, inlineObject, ellipsis }
+
+/// Vertical alignment of runs inside each TB-LR column.
+enum VerticalTextAlign {
+  /// Top of column (default).
+  start,
+
+  /// Vertically centered inside `maxHeight`.
+  center,
+
+  /// Bottom of column (`maxHeight`).
+  end,
+
+  /// Justified to `maxHeight` by stretching inter-word `U+0020` spaces
+  /// (never `U+202F` NNBSP, never on the final column or before hard `\n`).
+  justify,
+}
+
+/// Lightweight page boundary descriptor produced by [MglPaginator.paginate].
+final class MglPageSlice {
+  const MglPageSlice({
+    required this.pageIndex,
+    required this.byteStart,
+    required this.byteEnd,
+    required this.utf16Start,
+    required this.utf16End,
+    required this.lineCount,
+    required this.width,
+    required this.height,
+  });
+
+  final int pageIndex;
+  final int byteStart;
+  final int byteEnd;
+  final int utf16Start;
+  final int utf16End;
+  final int lineCount;
+  final double width;
+  final double height;
+}
 
 /// A single positioned Mongolian/Latin glyph ready for Canvas rendering.
 final class MglLayoutGlyph {
@@ -56,6 +95,7 @@ final class MglLayoutRun {
     required this.refId,
     required this.fontSize,
     required this.glyphs,
+    this.centralSpineEm = 0.40,
     this.fallbackParagraph,
   });
 
@@ -73,6 +113,9 @@ final class MglLayoutRun {
   /// or 1-based widget index for [MglRunKind.inlineObject].
   final int refId;
   final double fontSize;
+
+  /// Dynamic vertical spine offset in em units computed from the font's Nirugu/metrics.
+  final double centralSpineEm;
   final List<MglLayoutGlyph> glyphs;
   final ui.Paragraph? fallbackParagraph;
 }
@@ -109,12 +152,16 @@ final class MglLayoutResult {
     required this.height,
     required this.lines,
     required this.spanStyles,
+    this.didExceedMaxLines = false,
+    this.consumedByteEnd = 0,
   });
 
   final double width;
   final double height;
   final List<MglLayoutLine> lines;
   final List<TextStyle> spanStyles;
+  final bool didExceedMaxLines;
+  final int consumedByteEnd;
 }
 
 /// Retains a laid-out Rust `MglLayoutHandle` alongside its [result] and [mapper]
@@ -274,19 +321,35 @@ final class VerticalLayoutCoordinator {
   static void clearFallbackCache() => _fallbackCache.clear();
 
   /// Executes Stage A (`mgl_itemize_and_shape`) -> Dart fallback measurement ->
-  /// Stage B (`mgl_layout_lines`) and returns an immutable [MglLayoutResult].
+  /// Stage B (`mgl_layout_lines_v2`) and returns an immutable [MglLayoutResult].
   static MglLayoutResult layout({
     required InlineSpan textSpan,
     required TextStyle defaultStyle,
     required double maxHeight,
+    double maxWidth = double.infinity,
+    int? maxLines,
+    String? ellipsis,
+    VerticalTextAlign textAlign = VerticalTextAlign.start,
     double lineHeightFactor = 1.2,
+    double columnSpacing = 0.0,
+    double paragraphSpacing = 0.0,
+    double letterSpacing = 0.0,
+    double wordSpacing = 0.0,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
     final session = createSession(
       textSpan: textSpan,
       defaultStyle: defaultStyle,
       maxHeight: maxHeight,
+      maxWidth: maxWidth,
+      maxLines: maxLines,
+      ellipsis: ellipsis,
+      textAlign: textAlign,
       lineHeightFactor: lineHeightFactor,
+      columnSpacing: columnSpacing,
+      paragraphSpacing: paragraphSpacing,
+      letterSpacing: letterSpacing,
+      wordSpacing: wordSpacing,
       widgetSpanSizes: widgetSpanSizes,
     );
     try {
@@ -296,14 +359,102 @@ final class VerticalLayoutCoordinator {
     }
   }
 
-  /// Executes Stage A + Stage B and retains a queryable [MglLayoutSession].
+  /// Lightweight pure size measurement via `mgl_measure_size` without materializing
+  /// positioned runs or glyph arrays.
+  static Size measureSize({
+    required InlineSpan textSpan,
+    required TextStyle defaultStyle,
+    required double maxHeight,
+    double maxWidth = double.infinity,
+    int? maxLines,
+    String? ellipsis,
+    VerticalTextAlign textAlign = VerticalTextAlign.start,
+    double lineHeightFactor = 1.2,
+    double columnSpacing = 0.0,
+    double paragraphSpacing = 0.0,
+    double letterSpacing = 0.0,
+    double wordSpacing = 0.0,
+    List<Size> widgetSpanSizes = const <Size>[],
+  }) {
+    final flat = _flattenInlineSpan(textSpan, defaultStyle, widgetSpanSizes);
+    final utf8Bytes = flat.utf8Bytes;
+    final flatSpans = flat.spans;
+    final defaultFontSize = defaultStyle.fontSize ?? 16.0;
+    final bindings = MglNativeLoader.bindings;
+    final nativeAllocations = <Pointer<NativeType>>[];
+
+    Pointer<Uint8> allocBytes(Uint8List bytes) {
+      final count = bytes.isEmpty ? 1 : bytes.length;
+      final ptr = calloc<Uint8>(count);
+      nativeAllocations.add(ptr);
+      if (bytes.isNotEmpty) {
+        ptr.asTypedList(bytes.length).setAll(0, bytes);
+      }
+      return ptr;
+    }
+
+    Pointer<MglShapedHandle> shapedHandle = nullptr;
+    try {
+      final shaped = _shapeAndMeasureFallbacks(
+        bindings: bindings,
+        utf8Bytes: utf8Bytes,
+        flatSpans: flatSpans,
+        defaultStyle: defaultStyle,
+        defaultFontSize: defaultFontSize,
+        lineHeightFactor: lineHeightFactor,
+        allocBytes: allocBytes,
+        nativeAllocations: nativeAllocations,
+      );
+      shapedHandle = shaped.handle;
+      final cfgPtr = _allocConfig(
+        maxHeight: maxHeight,
+        maxWidth: maxWidth,
+        maxLines: maxLines,
+        ellipsis: ellipsis,
+        textAlign: textAlign,
+        columnSpacing: columnSpacing,
+        paragraphSpacing: paragraphSpacing,
+        letterSpacing: letterSpacing,
+        wordSpacing: wordSpacing,
+        defaultFontSize: defaultFontSize,
+        lineHeightFactor: lineHeightFactor,
+        caretThickness: 2.0,
+        allocBytes: allocBytes,
+        nativeAllocations: nativeAllocations,
+      );
+      final sz = bindings.mgl_measure_size(
+        shapedHandle,
+        shaped.extPtr,
+        shaped.fbCount,
+        cfgPtr,
+      );
+      return Size(sz.width, sz.height);
+    } finally {
+      if (shapedHandle != nullptr) {
+        bindings.mgl_shaped_free(shapedHandle);
+      }
+      for (final ptr in nativeAllocations) {
+        calloc.free(ptr);
+      }
+    }
+  }
+
+  /// Executes Stage A + Stage B (`mgl_layout_lines_v2`) and retains a queryable [MglLayoutSession].
   ///
   /// The caller must call `session.dispose()` when finished.
   static MglLayoutSession createSession({
     required InlineSpan textSpan,
     required TextStyle defaultStyle,
     required double maxHeight,
+    double maxWidth = double.infinity,
+    int? maxLines,
+    String? ellipsis,
+    VerticalTextAlign textAlign = VerticalTextAlign.start,
     double lineHeightFactor = 1.2,
+    double columnSpacing = 0.0,
+    double paragraphSpacing = 0.0,
+    double letterSpacing = 0.0,
+    double wordSpacing = 0.0,
     double caretThickness = 2.0,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
@@ -331,129 +482,64 @@ final class VerticalLayoutCoordinator {
     var transferOwnership = false;
 
     try {
-      final textPtr = allocBytes(utf8Bytes);
-      final spanCount = flatSpans.isEmpty ? 1 : flatSpans.length;
-      final spansPtr = calloc<MglSpanInput>(spanCount);
-      nativeAllocations.add(spansPtr);
-
-      if (flatSpans.isEmpty) {
-        final s = spansPtr[0];
-        s.byte_start = 0;
-        s.byte_end = 0;
-        s.font_family_utf8 = nullptr;
-        s.font_family_len = 0;
-        s.font_id = 0;
-        s.weight = (defaultStyle.fontWeight ?? FontWeight.w400).value;
-        s.italic = defaultStyle.fontStyle == FontStyle.italic;
-        s.font_size = defaultFontSize;
-        s.line_height_factor = lineHeightFactor;
-        s.inline_object_id = 0;
-        s.inline_width = 0.0;
-        s.inline_height = 0.0;
-      } else {
-        for (var i = 0; i < flatSpans.length; i++) {
-          final src = flatSpans[i];
-          final dst = spansPtr[i];
-          dst.byte_start = src.byteStart;
-          dst.byte_end = src.byteEnd;
-
-          final fam = src.style.fontFamily;
-          if (fam != null && fam.isNotEmpty) {
-            final famBytes = Uint8List.fromList(utf8.encode(fam));
-            dst.font_family_utf8 = allocBytes(famBytes);
-            dst.font_family_len = famBytes.length;
-          } else {
-            dst.font_family_utf8 = nullptr;
-            dst.font_family_len = 0;
-          }
-          dst.font_id = 0;
-          dst.weight = (src.style.fontWeight ?? FontWeight.w400).value;
-          dst.italic = src.style.fontStyle == FontStyle.italic;
-          dst.font_size = src.style.fontSize ?? defaultFontSize;
-          final styleHeight = src.style.height;
-          dst.line_height_factor = (styleHeight != null && styleHeight > 0)
-              ? styleHeight
-              : lineHeightFactor;
-          dst.inline_object_id = src.inlineObjectId;
-          dst.inline_width = src.inlineWidth;
-          dst.inline_height = src.inlineHeight;
-        }
-      }
-
-      // Stage A: segment + shape in Rust.
-      shapedHandle = bindings.mgl_itemize_and_shape(
-        utf8Bytes.isEmpty ? nullptr : textPtr,
-        utf8Bytes.length,
-        spansPtr,
-        flatSpans.length,
+      final shaped = _shapeAndMeasureFallbacks(
+        bindings: bindings,
+        utf8Bytes: utf8Bytes,
+        flatSpans: flatSpans,
+        defaultStyle: defaultStyle,
+        defaultFontSize: defaultFontSize,
+        lineHeightFactor: lineHeightFactor,
+        allocBytes: allocBytes,
+        nativeAllocations: nativeAllocations,
       );
-      if (shapedHandle == nullptr) {
-        throw StateError('Rust mgl_itemize_and_shape returned null.');
-      }
+      shapedHandle = shaped.handle;
 
-      // Stage B prep: measure all FallbackRuns via Dart system ui.Paragraph.
-      final fbCount = bindings.mgl_shaped_fallback_count(shapedHandle);
-      final fallbackParagraphs = <int, ui.Paragraph>{};
-      Pointer<MglExternalMetricC> extPtr = nullptr;
-
-      if (fbCount > 0) {
-        final fbPtr = bindings.mgl_shaped_fallbacks_ptr(shapedHandle);
-        extPtr = calloc<MglExternalMetricC>(fbCount);
-        nativeAllocations.add(extPtr);
-
-        for (var i = 0; i < fbCount; i++) {
-          final fb = fbPtr[i];
-          final sliceText = utf8.decode(
-            utf8Bytes.sublist(fb.byte_start, fb.byte_end),
-            allowMalformed: true,
-          );
-          final spanStyle = fb.span_index < flatSpans.length
-              ? flatSpans[fb.span_index].style
-              : defaultStyle;
-
-          final paragraph = _fallbackCache.getOrCreate(
-            text: sliceText,
-            style: spanStyle,
-            fontSize: fb.font_size,
-          );
-          fallbackParagraphs[fb.id] = paragraph;
-
-          final isUpright = fb.orientation == 1;
-          final metric = extPtr[i];
-          metric.fallback_id = fb.id;
-          if (isUpright) {
-            metric.width = paragraph.maxIntrinsicWidth;
-            metric.height = paragraph.height;
-          } else {
-            metric.width = paragraph.height;
-            metric.height = paragraph.maxIntrinsicWidth;
-          }
-        }
-      }
+      final cfgPtr = _allocConfig(
+        maxHeight: maxHeight,
+        maxWidth: maxWidth,
+        maxLines: maxLines,
+        ellipsis: ellipsis,
+        textAlign: textAlign,
+        columnSpacing: columnSpacing,
+        paragraphSpacing: paragraphSpacing,
+        letterSpacing: letterSpacing,
+        wordSpacing: wordSpacing,
+        defaultFontSize: defaultFontSize,
+        lineHeightFactor: lineHeightFactor,
+        caretThickness: caretThickness,
+        allocBytes: allocBytes,
+        nativeAllocations: nativeAllocations,
+      );
 
       // Stage B: compute final TB-LR lines in Rust.
-      layoutHandle = bindings.mgl_layout_lines(
+      layoutHandle = bindings.mgl_layout_lines_v2(
         shapedHandle,
-        extPtr,
-        fbCount,
-        maxHeight.isFinite ? maxHeight : double.infinity,
-        defaultFontSize,
-        lineHeightFactor,
-        caretThickness,
+        shaped.extPtr,
+        shaped.fbCount,
+        cfgPtr,
       );
       if (layoutHandle == nullptr) {
-        throw StateError('Rust mgl_layout_lines returned null.');
+        throw StateError('Rust mgl_layout_lines_v2 returned null.');
       }
 
       final view = bindings.mgl_layout_view(layoutHandle);
-      final lines = _materializeLines(view, fallbackParagraphs);
+      final spanStyles = flatSpans.isEmpty
+          ? <TextStyle>[defaultStyle]
+          : flatSpans.map((s) => s.style).toList(growable: false);
+      final lines = _materializeLines(
+        view,
+        shaped.fallbackParagraphs,
+        spanStyles: spanStyles,
+        defaultStyle: defaultStyle,
+        ellipsis: ellipsis,
+      );
       final result = MglLayoutResult(
         width: view.width,
         height: view.height,
         lines: lines,
-        spanStyles: flatSpans.isEmpty
-            ? <TextStyle>[defaultStyle]
-            : flatSpans.map((s) => s.style).toList(growable: false),
+        spanStyles: spanStyles,
+        didExceedMaxLines: view.did_exceed_max_lines,
+        consumedByteEnd: view.consumed_byte_end,
       );
 
       transferOwnership = true;
@@ -475,10 +561,182 @@ final class VerticalLayoutCoordinator {
     }
   }
 
+  static ({
+    Pointer<MglShapedHandle> handle,
+    Pointer<MglExternalMetricC> extPtr,
+    int fbCount,
+    Map<int, ui.Paragraph> fallbackParagraphs,
+  }) _shapeAndMeasureFallbacks({
+    required MglFfiBindings bindings,
+    required Uint8List utf8Bytes,
+    required List<_FlatSpan> flatSpans,
+    required TextStyle defaultStyle,
+    required double defaultFontSize,
+    required double lineHeightFactor,
+    required Pointer<Uint8> Function(Uint8List) allocBytes,
+    required List<Pointer<NativeType>> nativeAllocations,
+  }) {
+    final textPtr = allocBytes(utf8Bytes);
+    final spanCount = flatSpans.isEmpty ? 1 : flatSpans.length;
+    final spansPtr = calloc<MglSpanInput>(spanCount);
+    nativeAllocations.add(spansPtr);
+
+    if (flatSpans.isEmpty) {
+      final s = spansPtr[0];
+      s.byte_start = 0;
+      s.byte_end = 0;
+      s.font_family_utf8 = nullptr;
+      s.font_family_len = 0;
+      s.font_id = 0;
+      s.weight = (defaultStyle.fontWeight ?? FontWeight.w400).value;
+      s.italic = defaultStyle.fontStyle == FontStyle.italic;
+      s.font_size = defaultFontSize;
+      s.line_height_factor = lineHeightFactor;
+      s.inline_object_id = 0;
+      s.inline_width = 0.0;
+      s.inline_height = 0.0;
+    } else {
+      for (var i = 0; i < flatSpans.length; i++) {
+        final src = flatSpans[i];
+        final dst = spansPtr[i];
+        dst.byte_start = src.byteStart;
+        dst.byte_end = src.byteEnd;
+
+        final fam = src.style.fontFamily;
+        if (fam != null && fam.isNotEmpty) {
+          final famBytes = Uint8List.fromList(utf8.encode(fam));
+          dst.font_family_utf8 = allocBytes(famBytes);
+          dst.font_family_len = famBytes.length;
+        } else {
+          dst.font_family_utf8 = nullptr;
+          dst.font_family_len = 0;
+        }
+        dst.font_id = 0;
+        dst.weight = (src.style.fontWeight ?? FontWeight.w400).value;
+        dst.italic = src.style.fontStyle == FontStyle.italic;
+        dst.font_size = src.style.fontSize ?? defaultFontSize;
+        final styleHeight = src.style.height;
+        dst.line_height_factor = (styleHeight != null && styleHeight > 0)
+            ? styleHeight
+            : lineHeightFactor;
+        dst.inline_object_id = src.inlineObjectId;
+        dst.inline_width = src.inlineWidth;
+        dst.inline_height = src.inlineHeight;
+      }
+    }
+
+    final shapedHandle = bindings.mgl_itemize_and_shape(
+      utf8Bytes.isEmpty ? nullptr : textPtr,
+      utf8Bytes.length,
+      spansPtr,
+      flatSpans.length,
+    );
+    if (shapedHandle == nullptr) {
+      throw StateError('Rust mgl_itemize_and_shape returned null.');
+    }
+
+    final fbCount = bindings.mgl_shaped_fallback_count(shapedHandle);
+    final fallbackParagraphs = <int, ui.Paragraph>{};
+    Pointer<MglExternalMetricC> extPtr = nullptr;
+
+    if (fbCount > 0) {
+      final fbPtr = bindings.mgl_shaped_fallbacks_ptr(shapedHandle);
+      extPtr = calloc<MglExternalMetricC>(fbCount);
+      nativeAllocations.add(extPtr);
+
+      for (var i = 0; i < fbCount; i++) {
+        final fb = fbPtr[i];
+        final sliceText = utf8.decode(
+          utf8Bytes.sublist(fb.byte_start, fb.byte_end),
+          allowMalformed: true,
+        );
+        final spanStyle = fb.span_index < flatSpans.length
+            ? flatSpans[fb.span_index].style
+            : defaultStyle;
+
+        final isUpright = fb.orientation == 1;
+        final paragraph = _fallbackCache.getOrCreate(
+          text: sliceText,
+          style: spanStyle,
+          fontSize: fb.font_size,
+          enableVerticalFeature:
+              isUpright && _isVerticalFormCjkPunctuation(sliceText),
+        );
+        fallbackParagraphs[fb.id] = paragraph;
+
+        final metric = extPtr[i];
+        metric.fallback_id = fb.id;
+        if (isUpright) {
+          metric.width = paragraph.maxIntrinsicWidth;
+          metric.height = paragraph.height;
+        } else {
+          metric.width = paragraph.height;
+          metric.height = paragraph.maxIntrinsicWidth;
+        }
+      }
+    }
+
+    return (
+      handle: shapedHandle,
+      extPtr: extPtr,
+      fbCount: fbCount,
+      fallbackParagraphs: fallbackParagraphs,
+    );
+  }
+
+  static Pointer<MglLayoutConfigC> _allocConfig({
+    required double maxHeight,
+    required double maxWidth,
+    required int? maxLines,
+    required String? ellipsis,
+    required VerticalTextAlign textAlign,
+    required double columnSpacing,
+    required double paragraphSpacing,
+    required double letterSpacing,
+    required double wordSpacing,
+    required double defaultFontSize,
+    required double lineHeightFactor,
+    required double caretThickness,
+    required Pointer<Uint8> Function(Uint8List) allocBytes,
+    required List<Pointer<NativeType>> nativeAllocations,
+  }) {
+    final cfgPtr = calloc<MglLayoutConfigC>();
+    nativeAllocations.add(cfgPtr);
+    final cfg = cfgPtr.ref;
+    cfg.max_height = maxHeight.isFinite ? maxHeight : double.infinity;
+    cfg.max_width = maxWidth.isFinite ? maxWidth : double.infinity;
+    cfg.max_lines = (maxLines != null && maxLines > 0) ? maxLines : 0;
+    if (ellipsis != null && ellipsis.isNotEmpty) {
+      final ellBytes = Uint8List.fromList(utf8.encode(ellipsis));
+      cfg.ellipsis_utf8 = allocBytes(ellBytes);
+      cfg.ellipsis_len = ellBytes.length;
+    } else {
+      cfg.ellipsis_utf8 = nullptr;
+      cfg.ellipsis_len = 0;
+    }
+    cfg.text_align = switch (textAlign) {
+      VerticalTextAlign.start => 0,
+      VerticalTextAlign.center => 1,
+      VerticalTextAlign.end => 2,
+      VerticalTextAlign.justify => 3,
+    };
+    cfg.column_spacing = columnSpacing;
+    cfg.paragraph_spacing = paragraphSpacing;
+    cfg.letter_spacing = letterSpacing;
+    cfg.word_spacing = wordSpacing;
+    cfg.default_font_size = defaultFontSize;
+    cfg.default_line_height_factor = lineHeightFactor;
+    cfg.caret_thickness = caretThickness;
+    return cfgPtr;
+  }
+
   static List<MglLayoutLine> _materializeLines(
     MglLayoutViewC view,
-    Map<int, ui.Paragraph> fallbackParagraphs,
-  ) {
+    Map<int, ui.Paragraph> fallbackParagraphs, {
+    required List<TextStyle> spanStyles,
+    required TextStyle defaultStyle,
+    String? ellipsis,
+  }) {
     if (view.lines_len == 0 || view.lines == nullptr) {
       return const <MglLayoutLine>[];
     }
@@ -493,6 +751,7 @@ final class VerticalLayoutCoordinator {
         final kind = switch (runC.kind) {
           0 => MglRunKind.glyphs,
           1 => MglRunKind.fallback,
+          3 => MglRunKind.ellipsis,
           _ => MglRunKind.inlineObject,
         };
         final orientation = runC.orientation == 1
@@ -520,6 +779,22 @@ final class VerticalLayoutCoordinator {
           }
         }
 
+        ui.Paragraph? fallbackParagraph;
+        if (kind == MglRunKind.fallback) {
+          fallbackParagraph = fallbackParagraphs[runC.ref_id];
+        } else if (kind == MglRunKind.ellipsis &&
+            ellipsis != null &&
+            ellipsis.isNotEmpty) {
+          final spanStyle = runC.span_index < spanStyles.length
+              ? spanStyles[runC.span_index]
+              : defaultStyle;
+          fallbackParagraph = _fallbackCache.getOrCreate(
+            text: ellipsis,
+            style: spanStyle,
+            fontSize: runC.font_size,
+          );
+        }
+
         lineRuns.add(
           MglLayoutRun(
             byteStart: runC.byte_start,
@@ -533,10 +808,9 @@ final class VerticalLayoutCoordinator {
             orientation: orientation,
             refId: runC.ref_id,
             fontSize: runC.font_size,
+            centralSpineEm: runC.central_spine_em,
             glyphs: List<MglLayoutGlyph>.unmodifiable(runGlyphs),
-            fallbackParagraph: kind == MglRunKind.fallback
-                ? fallbackParagraphs[runC.ref_id]
-                : null,
+            fallbackParagraph: fallbackParagraph,
           ),
         );
       }
@@ -556,6 +830,119 @@ final class VerticalLayoutCoordinator {
       );
     }
     return List<MglLayoutLine>.unmodifiable(lines);
+  }
+}
+
+/// High-performance streaming chapter paginator backed by Rust `mgl_paginate`.
+///
+/// Computes contiguous page byte/UTF-16 slices in a single pass without materializing
+/// positioned glyph arrays, so UI widgets like `PageView.builder` only lay out and
+/// paint the currently visible page(s).
+final class MglPaginator {
+  MglPaginator._();
+
+  static List<MglPageSlice> paginate({
+    required String text,
+    required TextStyle style,
+    required double pageWidth,
+    required double pageHeight,
+    double lineHeightFactor = 1.2,
+    double columnSpacing = 0.0,
+    double paragraphSpacing = 0.0,
+    double letterSpacing = 0.0,
+    double wordSpacing = 0.0,
+  }) {
+    final flat = _flattenInlineSpan(TextSpan(text: text, style: style), style, const <Size>[]);
+    final utf8Bytes = flat.utf8Bytes;
+    final flatSpans = flat.spans;
+    final mapper = Utf8Utf16Mapper(flat.plainText);
+    final defaultFontSize = style.fontSize ?? 16.0;
+    final bindings = MglNativeLoader.bindings;
+    final nativeAllocations = <Pointer<NativeType>>[];
+
+    Pointer<Uint8> allocBytes(Uint8List bytes) {
+      final count = bytes.isEmpty ? 1 : bytes.length;
+      final ptr = calloc<Uint8>(count);
+      nativeAllocations.add(ptr);
+      if (bytes.isNotEmpty) {
+        ptr.asTypedList(bytes.length).setAll(0, bytes);
+      }
+      return ptr;
+    }
+
+    Pointer<MglShapedHandle> shapedHandle = nullptr;
+    Pointer<MglPageListHandle> pageListHandle = nullptr;
+    try {
+      final shaped = VerticalLayoutCoordinator._shapeAndMeasureFallbacks(
+        bindings: bindings,
+        utf8Bytes: utf8Bytes,
+        flatSpans: flatSpans,
+        defaultStyle: style,
+        defaultFontSize: defaultFontSize,
+        lineHeightFactor: lineHeightFactor,
+        allocBytes: allocBytes,
+        nativeAllocations: nativeAllocations,
+      );
+      shapedHandle = shaped.handle;
+      final cfgPtr = VerticalLayoutCoordinator._allocConfig(
+        maxHeight: pageHeight,
+        maxWidth: pageWidth,
+        maxLines: null,
+        ellipsis: null,
+        textAlign: VerticalTextAlign.start,
+        columnSpacing: columnSpacing,
+        paragraphSpacing: paragraphSpacing,
+        letterSpacing: letterSpacing,
+        wordSpacing: wordSpacing,
+        defaultFontSize: defaultFontSize,
+        lineHeightFactor: lineHeightFactor,
+        caretThickness: 2.0,
+        allocBytes: allocBytes,
+        nativeAllocations: nativeAllocations,
+      );
+      pageListHandle = bindings.mgl_paginate(
+        shapedHandle,
+        shaped.extPtr,
+        shaped.fbCount,
+        pageWidth,
+        pageHeight,
+        cfgPtr,
+      );
+      if (pageListHandle == nullptr) {
+        return const <MglPageSlice>[];
+      }
+      final count = bindings.mgl_page_list_len(pageListHandle);
+      if (count == 0) {
+        return const <MglPageSlice>[];
+      }
+      final ptr = bindings.mgl_page_list_ptr(pageListHandle);
+      if (ptr == nullptr) {
+        return const <MglPageSlice>[];
+      }
+      return List<MglPageSlice>.generate(count, (i) {
+        final s = ptr[i];
+        return MglPageSlice(
+          pageIndex: s.page_index,
+          byteStart: s.byte_start,
+          byteEnd: s.byte_end,
+          utf16Start: mapper.utf8ToUtf16(s.byte_start),
+          utf16End: mapper.utf8ToUtf16(s.byte_end),
+          lineCount: s.line_count,
+          width: s.width,
+          height: s.height,
+        );
+      }, growable: false);
+    } finally {
+      if (pageListHandle != nullptr) {
+        bindings.mgl_page_list_free(pageListHandle);
+      }
+      if (shapedHandle != nullptr) {
+        bindings.mgl_shaped_free(shapedHandle);
+      }
+      for (final ptr in nativeAllocations) {
+        calloc.free(ptr);
+      }
+    }
   }
 }
 
@@ -654,6 +1041,23 @@ _FlattenedSpanResult _flattenInlineSpan(
   );
 }
 
+/// Returns `true` for upright CJK pause/terminal punctuation whose glyph
+/// position benefits from the OpenType `vert` vertical-writing feature.
+bool _isVerticalFormCjkPunctuation(String text) {
+  if (text.length != 1) return false;
+  return switch (text.codeUnitAt(0)) {
+    0x3001 || // 、
+    0x3002 || // 。
+    0xFF0C || // ，
+    0xFF1A || // ：
+    0xFF1B || // ；
+    0xFF01 || // ！
+    0xFF1F => // ？
+      true,
+    _ => false,
+  };
+}
+
 final class _FallbackParagraphCache {
   _FallbackParagraphCache({this.maxEntries = 1024});
 
@@ -665,6 +1069,7 @@ final class _FallbackParagraphCache {
     required String text,
     required TextStyle style,
     required double fontSize,
+    bool enableVerticalFeature = false,
   }) {
     // Strip any registered Mongolian font family so upright CJK/Emoji/Latin
     // never fall into Noto Sans Mongolian (avoids vertical advance collapse).
@@ -687,6 +1092,7 @@ final class _FallbackParagraphCache {
       weight: weight,
       isItalic: isItalic,
       colorValue: colorValue,
+      enableVerticalFeature: enableVerticalFeature,
     );
 
     final cached = _entries.remove(key);
@@ -713,6 +1119,9 @@ final class _FallbackParagraphCache {
         fontStyle: style.fontStyle ?? FontStyle.normal,
         letterSpacing: style.letterSpacing,
         wordSpacing: style.wordSpacing,
+        fontFeatures: enableVerticalFeature
+            ? const <ui.FontFeature>[ui.FontFeature.enable('vert')]
+            : style.fontFeatures,
       ),
     );
     paraBuilder.addText(text);
@@ -737,6 +1146,7 @@ final class _FallbackCacheKey {
     required this.weight,
     required this.isItalic,
     required this.colorValue,
+    required this.enableVerticalFeature,
   });
 
   final String text;
@@ -745,6 +1155,7 @@ final class _FallbackCacheKey {
   final int weight;
   final bool isItalic;
   final int colorValue;
+  final bool enableVerticalFeature;
 
   @override
   bool operator ==(Object other) {
@@ -754,10 +1165,18 @@ final class _FallbackCacheKey {
         other.fontSize == fontSize &&
         other.weight == weight &&
         other.isItalic == isItalic &&
-        other.colorValue == colorValue;
+        other.colorValue == colorValue &&
+        other.enableVerticalFeature == enableVerticalFeature;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(text, family, fontSize, weight, isItalic, colorValue);
+  int get hashCode => Object.hash(
+    text,
+    family,
+    fontSize,
+    weight,
+    isItalic,
+    colorValue,
+    enableVerticalFeature,
+  );
 }

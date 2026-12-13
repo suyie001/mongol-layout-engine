@@ -190,6 +190,101 @@ external ffi.Pointer<MglLayoutHandle> mgl_layout_lines(
   double caret_thickness,
 );
 
+/// Stage B (v2): Full-featured TB-LR layout accepting [`MglLayoutConfigC`] (alignment,
+/// `max_lines`, `max_width`, `ellipsis`, `column_spacing`, `paragraph_spacing`, tracking).
+///
+/// Must be freed with [`mgl_layout_free`].
+///
+/// # Safety
+/// - `shaped` and `config` must be valid non-null pointers.
+/// - `external` must be valid for `external_len` entries when `external_len > 0`.
+@ffi.Native<
+  ffi.Pointer<MglLayoutHandle> Function(
+    ffi.Pointer<MglShapedHandle>,
+    ffi.Pointer<MglExternalMetricC>,
+    ffi.UintPtr,
+    ffi.Pointer<MglLayoutConfigC>,
+  )
+>()
+external ffi.Pointer<MglLayoutHandle> mgl_layout_lines_v2(
+  ffi.Pointer<MglShapedHandle> shaped,
+  ffi.Pointer<MglExternalMetricC> external,
+  int external_len,
+  ffi.Pointer<MglLayoutConfigC> config,
+);
+
+/// Lightweight pure size measurement without materializing positioned runs or glyphs.
+///
+/// # Safety
+/// - `shaped` and `config` must be valid non-null pointers.
+/// - `external` must be valid for `external_len` entries when `external_len > 0`.
+@ffi.Native<
+  MglSizeC Function(
+    ffi.Pointer<MglShapedHandle>,
+    ffi.Pointer<MglExternalMetricC>,
+    ffi.UintPtr,
+    ffi.Pointer<MglLayoutConfigC>,
+  )
+>()
+external MglSizeC mgl_measure_size(
+  ffi.Pointer<MglShapedHandle> shaped,
+  ffi.Pointer<MglExternalMetricC> external,
+  int external_len,
+  ffi.Pointer<MglLayoutConfigC> config,
+);
+
+/// Lightweight chapter pagination returning contiguous UTF-8 byte page slices without
+/// materializing positioned glyph arrays.
+///
+/// Must be freed with [`mgl_page_list_free`].
+///
+/// # Safety
+/// - `shaped` and `config` must be valid non-null pointers.
+/// - `external` must be valid for `external_len` entries when `external_len > 0`.
+@ffi.Native<
+  ffi.Pointer<MglPageListHandle> Function(
+    ffi.Pointer<MglShapedHandle>,
+    ffi.Pointer<MglExternalMetricC>,
+    ffi.UintPtr,
+    ffi.Float,
+    ffi.Float,
+    ffi.Pointer<MglLayoutConfigC>,
+  )
+>()
+external ffi.Pointer<MglPageListHandle> mgl_paginate(
+  ffi.Pointer<MglShapedHandle> shaped,
+  ffi.Pointer<MglExternalMetricC> external,
+  int external_len,
+  double page_width,
+  double page_height,
+  ffi.Pointer<MglLayoutConfigC> config,
+);
+
+/// Returns the number of pages stored in a [`MglPageListHandle`].
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_paginate`].
+@ffi.Native<ffi.UintPtr Function(ffi.Pointer<MglPageListHandle>)>()
+external int mgl_page_list_len(ffi.Pointer<MglPageListHandle> handle);
+
+/// Returns a pointer to the contiguous [`MglPageSliceC`] array owned by `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_paginate`].
+@ffi.Native<
+  ffi.Pointer<MglPageSliceC> Function(ffi.Pointer<MglPageListHandle>)
+>()
+external ffi.Pointer<MglPageSliceC> mgl_page_list_ptr(
+  ffi.Pointer<MglPageListHandle> handle,
+);
+
+/// Frees a [`MglPageListHandle`] returned by [`mgl_paginate`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer previously returned by [`mgl_paginate`].
+@ffi.Native<ffi.Void Function(ffi.Pointer<MglPageListHandle>)>()
+external void mgl_page_list_free(ffi.Pointer<MglPageListHandle> handle);
+
 /// Returns a flat slice view of the columns, runs, and glyphs owned by `handle`.
 ///
 /// # Safety
@@ -308,6 +403,8 @@ final class MglLayoutHandle extends ffi.Opaque {}
 
 final class MglOutlineHandle extends ffi.Opaque {}
 
+final class MglPageListHandle extends ffi.Opaque {}
+
 final class MglRectListHandle extends ffi.Opaque {}
 
 final class MglShapedHandle extends ffi.Opaque {}
@@ -384,6 +481,76 @@ final class MglExternalMetricC extends ffi.Struct {
   external double height;
 }
 
+final class MglLayoutConfigC extends ffi.Struct {
+  @ffi.Float()
+  external double max_height;
+
+  @ffi.Float()
+  external double max_width;
+
+  /// `0` means unlimited (`None`).
+  @ffi.Uint32()
+  external int max_lines;
+
+  external ffi.Pointer<ffi.Uint8> ellipsis_utf8;
+
+  @ffi.UintPtr()
+  external int ellipsis_len;
+
+  /// `0 = Start`, `1 = Center`, `2 = End`, `3 = Justify`.
+  @ffi.Uint8()
+  external int text_align;
+
+  @ffi.Float()
+  external double column_spacing;
+
+  @ffi.Float()
+  external double paragraph_spacing;
+
+  @ffi.Float()
+  external double letter_spacing;
+
+  @ffi.Float()
+  external double word_spacing;
+
+  @ffi.Float()
+  external double default_font_size;
+
+  @ffi.Float()
+  external double default_line_height_factor;
+
+  @ffi.Float()
+  external double caret_thickness;
+}
+
+final class MglSizeC extends ffi.Struct {
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+}
+
+final class MglPageSliceC extends ffi.Struct {
+  @ffi.Uint32()
+  external int page_index;
+
+  @ffi.Uint32()
+  external int byte_start;
+
+  @ffi.Uint32()
+  external int byte_end;
+
+  @ffi.Uint32()
+  external int line_count;
+
+  @ffi.Float()
+  external double width;
+
+  @ffi.Float()
+  external double height;
+}
+
 final class MglLineC extends ffi.Struct {
   @ffi.Uint32()
   external int line_index;
@@ -438,7 +605,7 @@ final class MglRunC extends ffi.Struct {
   @ffi.Float()
   external double height;
 
-  /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`.
+  /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`, `3 = Ellipsis`.
   @ffi.Uint8()
   external int kind;
 
@@ -452,6 +619,10 @@ final class MglRunC extends ffi.Struct {
 
   @ffi.Float()
   external double font_size;
+
+  /// Dynamic vertical spine offset in em units (from font Nirugu/metrics; `0.40` default).
+  @ffi.Float()
+  external double central_spine_em;
 
   @ffi.Uint32()
   external int glyph_start;
@@ -492,6 +663,12 @@ final class MglLayoutViewC extends ffi.Struct {
 
   @ffi.Float()
   external double height;
+
+  @ffi.Bool()
+  external bool did_exceed_max_lines;
+
+  @ffi.Uint32()
+  external int consumed_byte_end;
 
   external ffi.Pointer<MglLineC> lines;
 

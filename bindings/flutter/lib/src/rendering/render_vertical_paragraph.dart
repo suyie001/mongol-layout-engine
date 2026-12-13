@@ -23,6 +23,13 @@ final class RenderVerticalParagraph extends RenderBox
     required this._text,
     required this._defaultStyle,
     this._lineHeightFactor = 1.2,
+    this._textAlign = VerticalTextAlign.start,
+    this._maxLines,
+    this._ellipsis,
+    this._columnSpacing = 0.0,
+    this._paragraphSpacing = 0.0,
+    this._letterSpacing = 0.0,
+    this._wordSpacing = 0.0,
     GlyphPathCache? pathCache,
   }) : _pathCache = pathCache ?? GlyphPathCache.shared;
 
@@ -47,6 +54,62 @@ final class RenderVerticalParagraph extends RenderBox
   set lineHeightFactor(double value) {
     if (_lineHeightFactor == value) return;
     _lineHeightFactor = value;
+    _invalidateLayout();
+  }
+
+  VerticalTextAlign _textAlign;
+  VerticalTextAlign get textAlign => _textAlign;
+  set textAlign(VerticalTextAlign value) {
+    if (_textAlign == value) return;
+    _textAlign = value;
+    _invalidateLayout();
+  }
+
+  int? _maxLines;
+  int? get maxLines => _maxLines;
+  set maxLines(int? value) {
+    if (_maxLines == value) return;
+    _maxLines = value;
+    _invalidateLayout();
+  }
+
+  String? _ellipsis;
+  String? get ellipsis => _ellipsis;
+  set ellipsis(String? value) {
+    if (_ellipsis == value) return;
+    _ellipsis = value;
+    _invalidateLayout();
+  }
+
+  double _columnSpacing;
+  double get columnSpacing => _columnSpacing;
+  set columnSpacing(double value) {
+    if (_columnSpacing == value) return;
+    _columnSpacing = value;
+    _invalidateLayout();
+  }
+
+  double _paragraphSpacing;
+  double get paragraphSpacing => _paragraphSpacing;
+  set paragraphSpacing(double value) {
+    if (_paragraphSpacing == value) return;
+    _paragraphSpacing = value;
+    _invalidateLayout();
+  }
+
+  double _letterSpacing;
+  double get letterSpacing => _letterSpacing;
+  set letterSpacing(double value) {
+    if (_letterSpacing == value) return;
+    _letterSpacing = value;
+    _invalidateLayout();
+  }
+
+  double _wordSpacing;
+  double get wordSpacing => _wordSpacing;
+  set wordSpacing(double value) {
+    if (_wordSpacing == value) return;
+    _wordSpacing = value;
     _invalidateLayout();
   }
 
@@ -110,7 +173,15 @@ final class RenderVerticalParagraph extends RenderBox
       textSpan: _text,
       defaultStyle: _defaultStyle,
       maxHeight: constraints.maxHeight,
+      maxWidth: _ellipsis != null ? constraints.maxWidth : double.infinity,
+      maxLines: _maxLines,
+      ellipsis: _ellipsis,
+      textAlign: _textAlign,
       lineHeightFactor: _lineHeightFactor,
+      columnSpacing: _columnSpacing,
+      paragraphSpacing: _paragraphSpacing,
+      letterSpacing: _letterSpacing,
+      wordSpacing: _wordSpacing,
       widgetSpanSizes: childSizes,
     );
     _layoutResult = result;
@@ -172,6 +243,62 @@ final class RenderVerticalParagraph extends RenderBox
     defaultPaint(context, offset);
   }
 
+  Size _measureIntrinsic({
+    required double maxHeight,
+    double maxWidth = double.infinity,
+  }) {
+    final childSizes = <Size>[];
+    var child = firstChild;
+    while (child != null) {
+      childSizes.add(
+        Size(
+          child.getMaxIntrinsicWidth(maxHeight),
+          child.getMaxIntrinsicHeight(maxWidth),
+        ),
+      );
+      child = (child.parentData! as VerticalParagraphParentData).nextSibling;
+    }
+    return VerticalLayoutCoordinator.measureSize(
+      textSpan: _text,
+      defaultStyle: _defaultStyle,
+      maxHeight: maxHeight,
+      maxWidth: maxWidth,
+      maxLines: _maxLines,
+      ellipsis: _ellipsis,
+      textAlign: _textAlign,
+      lineHeightFactor: _lineHeightFactor,
+      columnSpacing: _columnSpacing,
+      paragraphSpacing: _paragraphSpacing,
+      letterSpacing: _letterSpacing,
+      wordSpacing: _wordSpacing,
+      widgetSpanSizes: childSizes,
+    );
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    return _measureIntrinsic(
+      maxHeight: height.isFinite ? height : double.infinity,
+    ).width;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    return _measureIntrinsic(
+      maxHeight: height.isFinite ? height : double.infinity,
+    ).width;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    return _measureIntrinsic(maxHeight: double.infinity).height;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    return _measureIntrinsic(maxHeight: double.infinity).height;
+  }
+
   @override
   bool hitTestSelf(Offset position) => size.contains(position);
 
@@ -187,11 +314,8 @@ final class RenderVerticalParagraph extends RenderBox
   }
 }
 
-/// Horizontal baseline shift (in em units) aligning Noto Sans Mongolian's
-/// Nirugu central spine (`~0.40 em` above horizontal baseline) to column center.
-const double _kCentralSpineEm = 0.40;
-
-/// Records one TB-LR vertical column's shaped glyphs and fallback paragraphs into a [ui.Picture].
+/// Records one TB-LR vertical column's shaped glyphs, fallback paragraphs,
+/// background highlights, and vertical text decorations into a [ui.Picture].
 ui.Picture recordVerticalLinePicture({
   required MglLayoutLine line,
   required MglLayoutResult result,
@@ -208,12 +332,24 @@ ui.Picture recordVerticalLinePicture({
     final style = run.spanIndex < result.spanStyles.length
         ? result.spanStyles[run.spanIndex]
         : defaultStyle;
-    fillPaint.color = style.color ?? defaultStyle.color ?? const Color(0xFF000000);
+    final textColor =
+        style.color ?? defaultStyle.color ?? const Color(0xFF000000);
+    fillPaint.color = textColor;
 
+    // 1. Optional vertical background highlight behind the run.
+    final bgColor = style.backgroundColor ?? defaultStyle.backgroundColor;
+    if (bgColor != null && run.height > 0.0) {
+      canvas.drawRect(
+        Rect.fromLTWH(line.x, run.y, line.width, run.height),
+        Paint()..color = bgColor,
+      );
+    }
+
+    // 2. Foreground glyphs / fallback / ellipsis.
     switch (run.kind) {
       case MglRunKind.glyphs:
         final fontSize = run.fontSize;
-        final spineShift = _kCentralSpineEm * fontSize;
+        final spineShift = run.centralSpineEm * fontSize;
         for (final g in run.glyphs) {
           final path = pathCache.getOrLoad(run.refId, g.glyphId);
           if (path == null) {
@@ -230,6 +366,7 @@ ui.Picture recordVerticalLinePicture({
         break;
 
       case MglRunKind.fallback:
+      case MglRunKind.ellipsis:
         final paragraph = run.fallbackParagraph;
         if (paragraph == null) {
           break;
@@ -248,6 +385,39 @@ ui.Picture recordVerticalLinePicture({
       case MglRunKind.inlineObject:
         // Painted by defaultPaint via RenderObject child tree.
         break;
+    }
+
+    // 3. Vertical text decorations (underline on right edge of column, lineThrough on center spine).
+    final decoration = style.decoration ?? defaultStyle.decoration;
+    if (decoration != null &&
+        decoration != TextDecoration.none &&
+        run.kind != MglRunKind.inlineObject &&
+        run.height > 0.0) {
+      final strokeWidth =
+          (style.decorationThickness ?? defaultStyle.decorationThickness ?? 1.0)
+              .clamp(0.5, 6.0);
+      final decoPaint = Paint()
+        ..color =
+            style.decorationColor ?? defaultStyle.decorationColor ?? textColor
+        ..strokeWidth = strokeWidth
+        ..style = PaintingStyle.stroke;
+
+      if (decoration.contains(TextDecoration.underline)) {
+        final ux = line.x + line.width - strokeWidth * 0.5;
+        canvas.drawLine(
+          Offset(ux, run.y),
+          Offset(ux, run.y + run.height),
+          decoPaint,
+        );
+      }
+      if (decoration.contains(TextDecoration.lineThrough)) {
+        final sx = line.centerBaselineX;
+        canvas.drawLine(
+          Offset(sx, run.y),
+          Offset(sx, run.y + run.height),
+          decoPaint,
+        );
+      }
     }
   }
 

@@ -60,6 +60,7 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
                     font_size,
                     orientation,
                     glyphs,
+                    ..
                 } => {
                     let gs = total_glyphs;
                     for g in glyphs {
@@ -99,6 +100,10 @@ pub fn pack_layout_snapshot(layout: &VerticalLayout) -> Vec<f32> {
                 PositionedRunKind::InlineObject { object_id } => {
                     (2.0, 1.0, *object_id as f32, 0.0, 0.0, 0.0)
                 }
+                PositionedRunKind::Ellipsis {
+                    font_size,
+                    orientation,
+                } => (3.0, encode_orientation(*orientation), 0.0, *font_size, 0.0, 0.0),
             };
 
             run_data.extend_from_slice(&[
@@ -388,6 +393,7 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeL
         } else {
             2.0
         },
+        ..LayoutConfig::default()
     };
     let layout = VerticalLineBreaker::layout(&handle.text, &handle.shaped, &ext, &config);
     Box::into_raw(Box::new(JniLayoutHandle { layout })) as jlong

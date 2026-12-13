@@ -58,6 +58,10 @@ impl TextSpanInput {
 pub enum TextRunKind {
     Shaped(ScriptKind),
     UprightFallback,
+    /// Rotated 90° clockwise system-fallback cluster (e.g. CJK paired brackets `《》` `（）`,
+    /// dashes `——`, ellipses `……`) so vertical glyphs wrap/connect along the vertical axis
+    /// with zero missing-glyph risk.
+    RotatedFallback,
     HardBreak,
     InlineObject(InlineObject),
 }
@@ -84,6 +88,31 @@ pub fn is_mongolian_sticky(c: char) -> bool {
     matches!(
         c,
         '\u{202F}' | '\u{180E}' | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{180A}'
+    )
+}
+
+/// Returns `true` for CJK/fullwidth paired brackets, book-title marks, dashes, and ellipses
+/// that should rotate 90° clockwise in vertical TB-LR layout (`《` -> `︽`, `（` -> `︵`,
+/// `—` -> `︱`, `…` -> `︙`) without mutating source bytes or risking missing `U+FE3x` glyphs.
+#[inline]
+pub fn is_rotated_cjk_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '《' | '》' // U+300A, U+300B
+            | '〈' | '〉' // U+3008, U+3009
+            | '「' | '」' // U+300C, U+300D
+            | '『' | '』' // U+300E, U+300F
+            | '【' | '】' // U+3010, U+3011
+            | '〔' | '〕' // U+3014, U+3015
+            | '〖' | '〗' // U+3016, U+3017
+            | '〘' | '〙' // U+3018, U+3019
+            | '〚' | '〛' // U+301A, U+301B
+            | '（' | '）' // U+FF08, U+FF09
+            | '［' | '］' // U+FF3B, U+FF3D
+            | '｛' | '｝' // U+FF5B, U+FF5D
+            | '～' | '〜' // U+FF5E, U+301C
+            | '—' | '―' | '–' // U+2014, U+2015, U+2013
+            | '…' // U+2026
     )
 }
 
@@ -256,6 +285,20 @@ fn segment_span_slice(
                 span_index,
                 orientation: RunOrientation::Upright,
                 kind: TextRunKind::UprightFallback,
+            });
+            pos = cluster_end;
+            continue;
+        }
+
+        // 3b. Rotated CJK paired brackets, book-title marks, dashes, and ellipses
+        if is_rotated_cjk_punctuation(ch) {
+            flush_active(&mut active_script, pos, span_index, out);
+            let cluster_end = pos + ch_len;
+            out.push(TextRun {
+                byte_range: pos..cluster_end,
+                span_index,
+                orientation: RunOrientation::Rotated,
+                kind: TextRunKind::RotatedFallback,
             });
             pos = cluster_end;
             continue;

@@ -6,7 +6,8 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use mgl_core::{
     Affinity, ExternalMetrics, FontRegistry, InlineObject, LayoutConfig, OutlineCommand,
     ParagraphShapeCache, PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput,
-    VerticalLayout, VerticalLineBreaker, extract_outline, segment, shape_runs_cached,
+    VerticalLayout, VerticalLineBreaker, VerticalTextAlign, extract_outline, measure_size,
+    paginate_shaped, segment, shape_runs_cached,
 };
 
 static REGISTRY: OnceLock<RwLock<FontRegistry>> = OnceLock::new();
@@ -89,13 +90,15 @@ pub struct MglRunC {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-    /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`.
+    /// `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`, `3 = Ellipsis`.
     pub kind: u8,
     /// `0 = Rotated`, `1 = Upright`.
     pub orientation: u8,
     /// `font_id` (Glyphs), `fallback_id` (Fallback), or `object_id` (InlineObject).
     pub ref_id: u32,
     pub font_size: f32,
+    /// Dynamic vertical spine offset in em units (from font Nirugu/metrics; `0.40` default).
+    pub central_spine_em: f32,
     pub glyph_start: u32,
     pub glyph_count: u32,
 }
@@ -118,12 +121,56 @@ pub struct MglGlyphC {
 pub struct MglLayoutViewC {
     pub width: f32,
     pub height: f32,
+    pub did_exceed_max_lines: bool,
+    pub consumed_byte_end: u32,
     pub lines: *const MglLineC,
     pub lines_len: usize,
     pub runs: *const MglRunC,
     pub runs_len: usize,
     pub glyphs: *const MglGlyphC,
     pub glyphs_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglLayoutConfigC {
+    pub max_height: f32,
+    pub max_width: f32,
+    /// `0` means unlimited (`None`).
+    pub max_lines: u32,
+    pub ellipsis_utf8: *const u8,
+    pub ellipsis_len: usize,
+    /// `0 = Start`, `1 = Center`, `2 = End`, `3 = Justify`.
+    pub text_align: u8,
+    pub column_spacing: f32,
+    pub paragraph_spacing: f32,
+    pub letter_spacing: f32,
+    pub word_spacing: f32,
+    pub default_font_size: f32,
+    pub default_line_height_factor: f32,
+    pub caret_thickness: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglSizeC {
+    pub width: f32,
+    pub height: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MglPageSliceC {
+    pub page_index: u32,
+    pub byte_start: u32,
+    pub byte_end: u32,
+    pub line_count: u32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub struct MglPageListHandle {
+    pages: Vec<MglPageSliceC>,
 }
 
 #[repr(C)]
@@ -517,28 +564,10 @@ pub unsafe extern "C" fn mgl_shaped_free(handle: *mut MglShapedHandle) {
     }
 }
 
-/// Stage B: Combines external fallback measurements with shaped runs and computes TB-LR columns.
-///
-/// Must be freed with [`mgl_layout_free`].
-///
-/// # Safety
-/// - `shaped` must be a valid pointer returned by [`mgl_itemize_and_shape`].
-/// - `external` must be valid for `external_len` [`MglExternalMetricC`] entries when `external_len > 0`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mgl_layout_lines(
-    shaped: *const MglShapedHandle,
+fn decode_external_metrics(
     external: *const MglExternalMetricC,
     external_len: usize,
-    max_height: f32,
-    default_font_size: f32,
-    default_line_height_factor: f32,
-    caret_thickness: f32,
-) -> *mut MglLayoutHandle {
-    if shaped.is_null() {
-        return ptr::null_mut();
-    }
-    let shaped_ref = unsafe { &*shaped };
-
+) -> ExternalMetrics {
     let mut ext = ExternalMetrics::new();
     if external_len > 0 && !external.is_null() {
         let items = unsafe { slice::from_raw_parts(external, external_len) };
@@ -546,27 +575,67 @@ pub unsafe extern "C" fn mgl_layout_lines(
             ext.insert(item.fallback_id, item.width, item.height);
         }
     }
+    ext
+}
 
-    let config = LayoutConfig {
-        max_height,
-        default_font_size: if default_font_size > 0.0 {
-            default_font_size
+fn decode_layout_config(cfg: &MglLayoutConfigC) -> LayoutConfig {
+    let ellipsis = if !cfg.ellipsis_utf8.is_null() && cfg.ellipsis_len > 0 {
+        let bytes = unsafe { slice::from_raw_parts(cfg.ellipsis_utf8, cfg.ellipsis_len) };
+        std::str::from_utf8(bytes)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    let text_align = match cfg.text_align {
+        1 => VerticalTextAlign::Center,
+        2 => VerticalTextAlign::End,
+        3 => VerticalTextAlign::Justify,
+        _ => VerticalTextAlign::Start,
+    };
+    LayoutConfig {
+        max_height: cfg.max_height,
+        max_width: if cfg.max_width > 0.0 {
+            cfg.max_width
+        } else {
+            f32::INFINITY
+        },
+        max_lines: if cfg.max_lines > 0 {
+            Some(cfg.max_lines as usize)
+        } else {
+            None
+        },
+        ellipsis,
+        text_align,
+        column_spacing: cfg.column_spacing.max(0.0),
+        paragraph_spacing: cfg.paragraph_spacing.max(0.0),
+        letter_spacing: cfg.letter_spacing,
+        word_spacing: cfg.word_spacing,
+        default_font_size: if cfg.default_font_size > 0.0 {
+            cfg.default_font_size
         } else {
             16.0
         },
-        default_line_height_factor: if default_line_height_factor > 0.0 {
-            default_line_height_factor
+        default_line_height_factor: if cfg.default_line_height_factor > 0.0 {
+            cfg.default_line_height_factor
         } else {
             1.2
         },
-        caret_thickness: if caret_thickness > 0.0 {
-            caret_thickness
+        caret_thickness: if cfg.caret_thickness > 0.0 {
+            cfg.caret_thickness
         } else {
             2.0
         },
-    };
+    }
+}
 
-    let layout = VerticalLineBreaker::layout(&shaped_ref.text, &shaped_ref.shaped, &ext, &config);
+fn build_layout_handle(
+    shaped_ref: &MglShapedHandle,
+    ext: &ExternalMetrics,
+    config: &LayoutConfig,
+) -> *mut MglLayoutHandle {
+    let layout = VerticalLineBreaker::layout(&shaped_ref.text, &shaped_ref.shaped, ext, config);
 
     let mut lines_c = Vec::with_capacity(layout.lines.len());
     let mut runs_c = Vec::new();
@@ -575,52 +644,59 @@ pub unsafe extern "C" fn mgl_layout_lines(
     for line in &layout.lines {
         let run_start = runs_c.len() as u32;
         for run in &line.runs {
-            let (kind, orientation, ref_id, font_size, glyph_start, glyph_count) = match &run.kind
-            {
-                PositionedRunKind::Glyphs {
-                    font_id,
-                    font_size,
-                    orientation,
-                    glyphs,
-                } => {
-                    let g_start = glyphs_c.len() as u32;
-                    for g in glyphs {
-                        glyphs_c.push(MglGlyphC {
-                            glyph_id: g.glyph_id,
-                            cluster_start: g.cluster_start as u32,
-                            cluster_end: g.cluster_end as u32,
-                            x: g.x,
-                            y: g.y,
-                            advance: g.advance,
-                            x_offset: g.x_offset,
-                            y_offset: g.y_offset,
-                        });
+            let (kind, orientation, ref_id, font_size, central_spine_em, glyph_start, glyph_count) =
+                match &run.kind {
+                    PositionedRunKind::Glyphs {
+                        font_id,
+                        font_size,
+                        central_spine_em,
+                        orientation,
+                        glyphs,
+                    } => {
+                        let g_start = glyphs_c.len() as u32;
+                        for g in glyphs {
+                            glyphs_c.push(MglGlyphC {
+                                glyph_id: g.glyph_id,
+                                cluster_start: g.cluster_start as u32,
+                                cluster_end: g.cluster_end as u32,
+                                x: g.x,
+                                y: g.y,
+                                advance: g.advance,
+                                x_offset: g.x_offset,
+                                y_offset: g.y_offset,
+                            });
+                        }
+                        (
+                            0u8,
+                            encode_orientation(*orientation),
+                            *font_id,
+                            *font_size,
+                            *central_spine_em,
+                            g_start,
+                            glyphs.len() as u32,
+                        )
                     }
-                    (
-                        0u8,
+                    PositionedRunKind::Fallback {
+                        fallback_id,
+                        font_size,
+                        orientation,
+                    } => (
+                        1u8,
                         encode_orientation(*orientation),
-                        *font_id,
+                        *fallback_id,
                         *font_size,
-                        g_start,
-                        glyphs.len() as u32,
-                    )
-                }
-                PositionedRunKind::Fallback {
-                    fallback_id,
-                    font_size,
-                    orientation,
-                } => (
-                    1u8,
-                    encode_orientation(*orientation),
-                    *fallback_id,
-                    *font_size,
-                    0,
-                    0,
-                ),
-                PositionedRunKind::InlineObject { object_id } => {
-                    (2u8, 1u8, *object_id, 0.0, 0, 0)
-                }
-            };
+                        0.40,
+                        0,
+                        0,
+                    ),
+                    PositionedRunKind::InlineObject { object_id } => {
+                        (2u8, 1u8, *object_id, 0.0, 0.40, 0, 0)
+                    }
+                    PositionedRunKind::Ellipsis {
+                        font_size,
+                        orientation,
+                    } => (3u8, encode_orientation(*orientation), 0, *font_size, 0.40, 0, 0),
+                };
 
             runs_c.push(MglRunC {
                 byte_start: run.byte_range.start as u32,
@@ -634,6 +710,7 @@ pub unsafe extern "C" fn mgl_layout_lines(
                 orientation,
                 ref_id,
                 font_size,
+                central_spine_em,
                 glyph_start,
                 glyph_count,
             });
@@ -661,6 +738,189 @@ pub unsafe extern "C" fn mgl_layout_lines(
     }))
 }
 
+/// Stage B: Combines external fallback measurements with shaped runs and computes TB-LR columns.
+///
+/// Must be freed with [`mgl_layout_free`].
+///
+/// # Safety
+/// - `shaped` must be a valid pointer returned by [`mgl_itemize_and_shape`].
+/// - `external` must be valid for `external_len` [`MglExternalMetricC`] entries when `external_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_lines(
+    shaped: *const MglShapedHandle,
+    external: *const MglExternalMetricC,
+    external_len: usize,
+    max_height: f32,
+    default_font_size: f32,
+    default_line_height_factor: f32,
+    caret_thickness: f32,
+) -> *mut MglLayoutHandle {
+    if shaped.is_null() {
+        return ptr::null_mut();
+    }
+    let shaped_ref = unsafe { &*shaped };
+    let ext = decode_external_metrics(external, external_len);
+    let config = LayoutConfig {
+        max_height,
+        default_font_size: if default_font_size > 0.0 {
+            default_font_size
+        } else {
+            16.0
+        },
+        default_line_height_factor: if default_line_height_factor > 0.0 {
+            default_line_height_factor
+        } else {
+            1.2
+        },
+        caret_thickness: if caret_thickness > 0.0 {
+            caret_thickness
+        } else {
+            2.0
+        },
+        ..LayoutConfig::default()
+    };
+    build_layout_handle(shaped_ref, &ext, &config)
+}
+
+/// Stage B (v2): Full-featured TB-LR layout accepting [`MglLayoutConfigC`] (alignment,
+/// `max_lines`, `max_width`, `ellipsis`, `column_spacing`, `paragraph_spacing`, tracking).
+///
+/// Must be freed with [`mgl_layout_free`].
+///
+/// # Safety
+/// - `shaped` and `config` must be valid non-null pointers.
+/// - `external` must be valid for `external_len` entries when `external_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_layout_lines_v2(
+    shaped: *const MglShapedHandle,
+    external: *const MglExternalMetricC,
+    external_len: usize,
+    config: *const MglLayoutConfigC,
+) -> *mut MglLayoutHandle {
+    if shaped.is_null() || config.is_null() {
+        return ptr::null_mut();
+    }
+    let shaped_ref = unsafe { &*shaped };
+    let cfg = decode_layout_config(unsafe { &*config });
+    let ext = decode_external_metrics(external, external_len);
+    build_layout_handle(shaped_ref, &ext, &cfg)
+}
+
+/// Lightweight pure size measurement without materializing positioned runs or glyphs.
+///
+/// # Safety
+/// - `shaped` and `config` must be valid non-null pointers.
+/// - `external` must be valid for `external_len` entries when `external_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_measure_size(
+    shaped: *const MglShapedHandle,
+    external: *const MglExternalMetricC,
+    external_len: usize,
+    config: *const MglLayoutConfigC,
+) -> MglSizeC {
+    if shaped.is_null() || config.is_null() {
+        return MglSizeC {
+            width: 0.0,
+            height: 0.0,
+        };
+    }
+    let shaped_ref = unsafe { &*shaped };
+    let cfg = decode_layout_config(unsafe { &*config });
+    let ext = decode_external_metrics(external, external_len);
+    let sz = measure_size(&shaped_ref.text, &shaped_ref.shaped, &ext, &cfg);
+    MglSizeC {
+        width: sz.width,
+        height: sz.height,
+    }
+}
+
+/// Lightweight chapter pagination returning contiguous UTF-8 byte page slices without
+/// materializing positioned glyph arrays.
+///
+/// Must be freed with [`mgl_page_list_free`].
+///
+/// # Safety
+/// - `shaped` and `config` must be valid non-null pointers.
+/// - `external` must be valid for `external_len` entries when `external_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_paginate(
+    shaped: *const MglShapedHandle,
+    external: *const MglExternalMetricC,
+    external_len: usize,
+    page_width: f32,
+    page_height: f32,
+    config: *const MglLayoutConfigC,
+) -> *mut MglPageListHandle {
+    if shaped.is_null() || config.is_null() {
+        return ptr::null_mut();
+    }
+    let shaped_ref = unsafe { &*shaped };
+    let cfg = decode_layout_config(unsafe { &*config });
+    let ext = decode_external_metrics(external, external_len);
+    let slices = paginate_shaped(
+        &shaped_ref.text,
+        &shaped_ref.shaped,
+        &ext,
+        page_width,
+        page_height,
+        &cfg,
+    );
+    let pages = slices
+        .into_iter()
+        .map(|s| MglPageSliceC {
+            page_index: s.page_index as u32,
+            byte_start: s.byte_start as u32,
+            byte_end: s.byte_end as u32,
+            line_count: s.line_count as u32,
+            width: s.width,
+            height: s.height,
+        })
+        .collect();
+    Box::into_raw(Box::new(MglPageListHandle { pages }))
+}
+
+/// Returns the number of pages stored in a [`MglPageListHandle`].
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_paginate`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_page_list_len(handle: *const MglPageListHandle) -> usize {
+    if handle.is_null() {
+        return 0;
+    }
+    unsafe { (&*handle).pages.len() }
+}
+
+/// Returns a pointer to the contiguous [`MglPageSliceC`] array owned by `handle`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`mgl_paginate`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_page_list_ptr(
+    handle: *const MglPageListHandle,
+) -> *const MglPageSliceC {
+    if handle.is_null() {
+        return ptr::null();
+    }
+    let h = unsafe { &*handle };
+    if h.pages.is_empty() {
+        ptr::null()
+    } else {
+        h.pages.as_ptr()
+    }
+}
+
+/// Frees a [`MglPageListHandle`] returned by [`mgl_paginate`].
+///
+/// # Safety
+/// `handle` must be null or a live pointer previously returned by [`mgl_paginate`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_page_list_free(handle: *mut MglPageListHandle) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle) });
+    }
+}
+
 /// Returns a flat slice view of the columns, runs, and glyphs owned by `handle`.
 ///
 /// # Safety
@@ -672,6 +932,8 @@ pub unsafe extern "C" fn mgl_layout_view(handle: *const MglLayoutHandle) -> MglL
         return MglLayoutViewC {
             width: 0.0,
             height: 0.0,
+            did_exceed_max_lines: false,
+            consumed_byte_end: 0,
             lines: ptr::null(),
             lines_len: 0,
             runs: ptr::null(),
@@ -684,6 +946,8 @@ pub unsafe extern "C" fn mgl_layout_view(handle: *const MglLayoutHandle) -> MglL
     MglLayoutViewC {
         width: h.layout.width,
         height: h.layout.height,
+        did_exceed_max_lines: h.layout.did_exceed_max_lines,
+        consumed_byte_end: h.layout.consumed_byte_end as u32,
         lines: if h.lines.is_empty() {
             ptr::null()
         } else {
@@ -1104,6 +1368,60 @@ mod tests {
             mgl_layout_free(layout);
             mgl_shaped_free(shaped);
         }
+
+        // Verify v2 layout, measure_size, and paginate over C-ABI.
+        let shaped2 = unsafe { mgl_itemize_and_shape(text.as_ptr(), text.len(), &span, 1) };
+        let ell = "᠁";
+        let cfg_c = MglLayoutConfigC {
+            max_height: 120.0,
+            max_width: f32::INFINITY,
+            max_lines: 1,
+            ellipsis_utf8: ell.as_ptr(),
+            ellipsis_len: ell.len(),
+            text_align: 0,
+            column_spacing: 4.0,
+            paragraph_spacing: 8.0,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            default_font_size: 20.0,
+            default_line_height_factor: 1.2,
+            caret_thickness: 2.0,
+        };
+        let layout_v2 =
+            unsafe { mgl_layout_lines_v2(shaped2, metrics.as_ptr(), metrics.len(), &cfg_c) };
+        let view2 = unsafe { mgl_layout_view(layout_v2) };
+        assert!(view2.did_exceed_max_lines);
+        assert_eq!(view2.lines_len, 1);
+        assert!(view2.consumed_byte_end < text.len() as u32);
+        let runs2 = unsafe { slice::from_raw_parts(view2.runs, view2.runs_len) };
+        assert!(runs2.iter().any(|r| r.kind == 0 && (r.central_spine_em - 0.404).abs() < 0.02));
+        assert!(runs2.iter().any(|r| r.kind == 3)); // Ellipsis run
+
+        let measured =
+            unsafe { mgl_measure_size(shaped2, metrics.as_ptr(), metrics.len(), &cfg_c) };
+        assert!(measured.width > 0.0 && measured.height > 0.0);
+
+        let page_list = unsafe {
+            mgl_paginate(
+                shaped2,
+                metrics.as_ptr(),
+                metrics.len(),
+                40.0,
+                120.0,
+                &cfg_c,
+            )
+        };
+        let page_len = unsafe { mgl_page_list_len(page_list) };
+        assert!(page_len >= 2);
+        let pages = unsafe { slice::from_raw_parts(mgl_page_list_ptr(page_list), page_len) };
+        assert_eq!(pages[0].byte_start, 0);
+        assert_eq!(pages[page_len - 1].byte_end, text.len() as u32);
+        unsafe {
+            mgl_page_list_free(page_list);
+            mgl_layout_free(layout_v2);
+            mgl_shaped_free(shaped2);
+        }
+
         assert_eq!(unsafe { mgl_font_unregister_family(fam.as_ptr(), fam.len()) }, 1);
         assert_eq!(mgl_font_count(), 0);
     }

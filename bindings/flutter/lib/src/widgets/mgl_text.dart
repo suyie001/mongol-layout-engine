@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../layout/vertical_layout_coordinator.dart';
 import '../rendering/render_vertical_paragraph.dart';
 import 'writing_mode.dart';
 
@@ -16,11 +17,17 @@ class MglText extends StatelessWidget {
     this.style,
     this.writingMode = WritingMode.auto,
     this.textAlign,
+    this.verticalTextAlign = VerticalTextAlign.start,
     this.textDirection,
     this.softWrap,
     this.overflow,
     this.maxLines,
+    this.ellipsis,
     this.lineHeightFactor = 1.2,
+    this.columnSpacing = 0.0,
+    this.paragraphSpacing = 0.0,
+    this.letterSpacing = 0.0,
+    this.wordSpacing = 0.0,
   }) : textSpan = null;
 
   /// Creates a dual-engine rich text widget displaying [textSpan] (supporting
@@ -31,11 +38,17 @@ class MglText extends StatelessWidget {
     this.style,
     this.writingMode = WritingMode.auto,
     this.textAlign,
+    this.verticalTextAlign = VerticalTextAlign.start,
     this.textDirection,
     this.softWrap,
     this.overflow,
     this.maxLines,
+    this.ellipsis,
     this.lineHeightFactor = 1.2,
+    this.columnSpacing = 0.0,
+    this.paragraphSpacing = 0.0,
+    this.letterSpacing = 0.0,
+    this.wordSpacing = 0.0,
   }) : data = null;
 
   /// Plain string content when constructed via [MglText].
@@ -53,6 +66,9 @@ class MglText extends StatelessWidget {
   /// Forwarded to native [Text] / [Text.rich] when [WritingMode.horizontalTb].
   final TextAlign? textAlign;
 
+  /// Column vertical alignment for [WritingMode.verticalLr].
+  final VerticalTextAlign verticalTextAlign;
+
   /// Forwarded to native [Text] / [Text.rich] when [WritingMode.horizontalTb].
   final TextDirection? textDirection;
 
@@ -62,11 +78,26 @@ class MglText extends StatelessWidget {
   /// Forwarded to native [Text] / [Text.rich] when [WritingMode.horizontalTb].
   final TextOverflow? overflow;
 
-  /// Forwarded to native [Text] / [Text.rich] when [WritingMode.horizontalTb].
+  /// Maximum lines/columns.
   final int? maxLines;
+
+  /// Optional truncation ellipsis string (e.g. `'᠁'` or `'...'`) for [WritingMode.verticalLr].
+  final String? ellipsis;
 
   /// Column width factor relative to `fontSize` for [WritingMode.verticalLr].
   final double lineHeightFactor;
+
+  /// Extra horizontal spacing between adjacent columns for [WritingMode.verticalLr].
+  final double columnSpacing;
+
+  /// Extra horizontal spacing after hard breaks `\n` for [WritingMode.verticalLr].
+  final double paragraphSpacing;
+
+  /// Extra tracking between non-joining characters for [WritingMode.verticalLr].
+  final double letterSpacing;
+
+  /// Extra spacing added to inter-word ASCII spaces for [WritingMode.verticalLr].
+  final double wordSpacing;
 
   @override
   Widget build(BuildContext context) {
@@ -103,10 +134,20 @@ class MglText extends StatelessWidget {
     final rootSpan = textSpan ?? TextSpan(text: data);
     final widgetChildren = _extractWidgetSpanChildren(rootSpan);
 
+    final effectiveEllipsis =
+        ellipsis ?? (overflow == TextOverflow.ellipsis ? '᠁' : null);
+
     return _VerticalRichText(
       textSpan: rootSpan,
       defaultStyle: effectiveStyle,
       lineHeightFactor: lineHeightFactor,
+      textAlign: verticalTextAlign,
+      maxLines: maxLines,
+      ellipsis: effectiveEllipsis,
+      columnSpacing: columnSpacing,
+      paragraphSpacing: paragraphSpacing,
+      letterSpacing: letterSpacing,
+      wordSpacing: wordSpacing,
       children: widgetChildren,
     );
   }
@@ -117,12 +158,26 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
     required this.textSpan,
     required this.defaultStyle,
     required this.lineHeightFactor,
+    required this.textAlign,
+    required this.maxLines,
+    required this.ellipsis,
+    required this.columnSpacing,
+    required this.paragraphSpacing,
+    required this.letterSpacing,
+    required this.wordSpacing,
     required super.children,
   });
 
   final InlineSpan textSpan;
   final TextStyle defaultStyle;
   final double lineHeightFactor;
+  final VerticalTextAlign textAlign;
+  final int? maxLines;
+  final String? ellipsis;
+  final double columnSpacing;
+  final double paragraphSpacing;
+  final double letterSpacing;
+  final double wordSpacing;
 
   @override
   RenderVerticalParagraph createRenderObject(BuildContext context) {
@@ -130,6 +185,13 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
       text: textSpan,
       defaultStyle: defaultStyle,
       lineHeightFactor: lineHeightFactor,
+      textAlign: textAlign,
+      maxLines: maxLines,
+      ellipsis: ellipsis,
+      columnSpacing: columnSpacing,
+      paragraphSpacing: paragraphSpacing,
+      letterSpacing: letterSpacing,
+      wordSpacing: wordSpacing,
     );
   }
 
@@ -141,7 +203,14 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
     renderObject
       ..text = textSpan
       ..defaultStyle = defaultStyle
-      ..lineHeightFactor = lineHeightFactor;
+      ..lineHeightFactor = lineHeightFactor
+      ..textAlign = textAlign
+      ..maxLines = maxLines
+      ..ellipsis = ellipsis
+      ..columnSpacing = columnSpacing
+      ..paragraphSpacing = paragraphSpacing
+      ..letterSpacing = letterSpacing
+      ..wordSpacing = wordSpacing;
   }
 }
 

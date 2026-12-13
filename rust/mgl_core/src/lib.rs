@@ -11,8 +11,9 @@ pub const MGL_CORE_VERSION: &str = "0.1.0";
 pub use font_registry::{FontError, FontRecord, FontRegistry};
 pub use layout::{Affinity, HitTestResult, VerticalLayout};
 pub use line_breaker::{
-    ExternalMetrics, LayoutConfig, PositionedGlyph, PositionedRun, PositionedRunKind, Rect, Size,
-    VerticalLineBreaker, VerticalLineMetrics,
+    ExternalMetrics, LayoutConfig, PageSlice, PositionedGlyph, PositionedRun, PositionedRunKind,
+    Rect, Size, VerticalLineBreaker, VerticalLineMetrics, VerticalTextAlign, measure_size,
+    paginate_shaped, paginate_text,
 };
 pub use outline::{GlyphOutline, OutlineBounds, OutlineCommand, OutlineError, extract_outline};
 pub use segmenter::{

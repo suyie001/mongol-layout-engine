@@ -28,6 +28,10 @@ pub struct VerticalLayout {
     pub height: f32,
     pub caret_thickness: f32,
     default_font_size: f32,
+    /// `true` when layout stopped early due to `max_lines` or `max_width`.
+    pub did_exceed_max_lines: bool,
+    /// Exclusive UTF-8 byte end actually consumed by this layout (for pagination cursors).
+    pub consumed_byte_end: usize,
 }
 
 impl VerticalLayout {
@@ -39,6 +43,7 @@ impl VerticalLayout {
         caret_thickness: f32,
         default_font_size: f32,
     ) -> Self {
+        let consumed_byte_end = text.len();
         Self {
             text,
             lines,
@@ -46,7 +51,15 @@ impl VerticalLayout {
             height,
             caret_thickness,
             default_font_size,
+            did_exceed_max_lines: false,
+            consumed_byte_end,
         }
+    }
+
+    pub fn with_overflow(mut self, did_exceed_max_lines: bool, consumed_byte_end: usize) -> Self {
+        self.did_exceed_max_lines = did_exceed_max_lines;
+        self.consumed_byte_end = consumed_byte_end;
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -83,7 +96,10 @@ impl VerticalLayout {
             })
             .expect("lines non-empty");
 
-        if line.runs.is_empty() || y <= 0.0 {
+        let line_top = line.runs.first().map_or(0.0, |r| r.y);
+        let line_bottom = line.runs.last().map_or(line.height, |r| r.y + r.height);
+
+        if line.runs.is_empty() || y <= line_top {
             return HitTestResult {
                 byte_offset: line.byte_range.start,
                 line_index: line.line_index,
@@ -91,7 +107,7 @@ impl VerticalLayout {
             };
         }
 
-        if y >= line.height {
+        if y >= line_bottom {
             return HitTestResult {
                 byte_offset: line.byte_range.end,
                 line_index: line.line_index,
@@ -200,6 +216,13 @@ impl VerticalLayout {
                         byte_offset,
                         line_index: line.line_index,
                         affinity,
+                    };
+                }
+                PositionedRunKind::Ellipsis { .. } => {
+                    return HitTestResult {
+                        byte_offset: line.byte_range.end,
+                        line_index: line.line_index,
+                        affinity: Affinity::Upstream,
                     };
                 }
             }
@@ -393,14 +416,27 @@ fn is_word_char(c: char) -> bool {
 }
 
 fn y_for_offset_on_line(text: &str, line: &VerticalLineMetrics, offset: usize) -> f32 {
-    if offset <= line.byte_range.start || line.runs.is_empty() {
+    if line.runs.is_empty() {
         return 0.0;
     }
+    let line_top = line.runs.first().map_or(0.0, |r| r.y);
+    let line_bottom = line
+        .runs
+        .iter()
+        .rev()
+        .find(|r| !matches!(r.kind, PositionedRunKind::Ellipsis { .. }))
+        .map_or(line.height, |r| r.y + r.height);
+    if offset <= line.byte_range.start {
+        return line_top;
+    }
     if offset >= line.byte_range.end {
-        return line.height;
+        return line_bottom;
     }
 
     for run in &line.runs {
+        if matches!(run.kind, PositionedRunKind::Ellipsis { .. }) {
+            continue;
+        }
         if offset <= run.byte_range.start {
             return run.y;
         }
@@ -456,11 +492,11 @@ fn y_for_offset_on_line(text: &str, line: &VerticalLineMetrics, offset: usize) -
                 let frac = (char_pos as f32) / (total_chars as f32);
                 return run.y + run.height * frac;
             }
-            PositionedRunKind::InlineObject { .. } => {
+            PositionedRunKind::InlineObject { .. } | PositionedRunKind::Ellipsis { .. } => {
                 return run.y;
             }
         }
     }
 
-    line.height
+    line_bottom
 }

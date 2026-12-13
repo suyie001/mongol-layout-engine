@@ -12,6 +12,8 @@ typedef struct MglLayoutHandle MglLayoutHandle;
 
 typedef struct MglOutlineHandle MglOutlineHandle;
 
+typedef struct MglPageListHandle MglPageListHandle;
+
 typedef struct MglRectListHandle MglRectListHandle;
 
 typedef struct MglShapedHandle MglShapedHandle;
@@ -50,6 +52,42 @@ typedef struct MglExternalMetricC {
   float height;
 } MglExternalMetricC;
 
+typedef struct MglLayoutConfigC {
+  float max_height;
+  float max_width;
+  /**
+   * `0` means unlimited (`None`).
+   */
+  uint32_t max_lines;
+  const uint8_t *ellipsis_utf8;
+  uintptr_t ellipsis_len;
+  /**
+   * `0 = Start`, `1 = Center`, `2 = End`, `3 = Justify`.
+   */
+  uint8_t text_align;
+  float column_spacing;
+  float paragraph_spacing;
+  float letter_spacing;
+  float word_spacing;
+  float default_font_size;
+  float default_line_height_factor;
+  float caret_thickness;
+} MglLayoutConfigC;
+
+typedef struct MglSizeC {
+  float width;
+  float height;
+} MglSizeC;
+
+typedef struct MglPageSliceC {
+  uint32_t page_index;
+  uint32_t byte_start;
+  uint32_t byte_end;
+  uint32_t line_count;
+  float width;
+  float height;
+} MglPageSliceC;
+
 typedef struct MglLineC {
   uint32_t line_index;
   uint32_t byte_start;
@@ -72,7 +110,7 @@ typedef struct MglRunC {
   float width;
   float height;
   /**
-   * `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`.
+   * `0 = Glyphs`, `1 = Fallback`, `2 = InlineObject`, `3 = Ellipsis`.
    */
   uint8_t kind;
   /**
@@ -84,6 +122,10 @@ typedef struct MglRunC {
    */
   uint32_t ref_id;
   float font_size;
+  /**
+   * Dynamic vertical spine offset in em units (from font Nirugu/metrics; `0.40` default).
+   */
+  float central_spine_em;
   uint32_t glyph_start;
   uint32_t glyph_count;
 } MglRunC;
@@ -102,6 +144,8 @@ typedef struct MglGlyphC {
 typedef struct MglLayoutViewC {
   float width;
   float height;
+  bool did_exceed_max_lines;
+  uint32_t consumed_byte_end;
   const struct MglLineC *lines;
   uintptr_t lines_len;
   const struct MglRunC *runs;
@@ -291,6 +335,74 @@ struct MglLayoutHandle *mgl_layout_lines(const struct MglShapedHandle *shaped,
                                          float default_font_size,
                                          float default_line_height_factor,
                                          float caret_thickness);
+
+/**
+ * Stage B (v2): Full-featured TB-LR layout accepting [`MglLayoutConfigC`] (alignment,
+ * `max_lines`, `max_width`, `ellipsis`, `column_spacing`, `paragraph_spacing`, tracking).
+ *
+ * Must be freed with [`mgl_layout_free`].
+ *
+ * # Safety
+ * - `shaped` and `config` must be valid non-null pointers.
+ * - `external` must be valid for `external_len` entries when `external_len > 0`.
+ */
+struct MglLayoutHandle *mgl_layout_lines_v2(const struct MglShapedHandle *shaped,
+                                            const struct MglExternalMetricC *external,
+                                            uintptr_t external_len,
+                                            const struct MglLayoutConfigC *config);
+
+/**
+ * Lightweight pure size measurement without materializing positioned runs or glyphs.
+ *
+ * # Safety
+ * - `shaped` and `config` must be valid non-null pointers.
+ * - `external` must be valid for `external_len` entries when `external_len > 0`.
+ */
+struct MglSizeC mgl_measure_size(const struct MglShapedHandle *shaped,
+                                 const struct MglExternalMetricC *external,
+                                 uintptr_t external_len,
+                                 const struct MglLayoutConfigC *config);
+
+/**
+ * Lightweight chapter pagination returning contiguous UTF-8 byte page slices without
+ * materializing positioned glyph arrays.
+ *
+ * Must be freed with [`mgl_page_list_free`].
+ *
+ * # Safety
+ * - `shaped` and `config` must be valid non-null pointers.
+ * - `external` must be valid for `external_len` entries when `external_len > 0`.
+ */
+struct MglPageListHandle *mgl_paginate(const struct MglShapedHandle *shaped,
+                                       const struct MglExternalMetricC *external,
+                                       uintptr_t external_len,
+                                       float page_width,
+                                       float page_height,
+                                       const struct MglLayoutConfigC *config);
+
+/**
+ * Returns the number of pages stored in a [`MglPageListHandle`].
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_paginate`].
+ */
+uintptr_t mgl_page_list_len(const struct MglPageListHandle *handle);
+
+/**
+ * Returns a pointer to the contiguous [`MglPageSliceC`] array owned by `handle`.
+ *
+ * # Safety
+ * `handle` must be null or a valid pointer returned by [`mgl_paginate`].
+ */
+const struct MglPageSliceC *mgl_page_list_ptr(const struct MglPageListHandle *handle);
+
+/**
+ * Frees a [`MglPageListHandle`] returned by [`mgl_paginate`].
+ *
+ * # Safety
+ * `handle` must be null or a live pointer previously returned by [`mgl_paginate`].
+ */
+void mgl_page_list_free(struct MglPageListHandle *handle);
 
 /**
  * Returns a flat slice view of the columns, runs, and glyphs owned by `handle`.
