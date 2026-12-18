@@ -2,6 +2,27 @@
 
 All notable changes to `mongol-layout-engine` are documented in this file.
 
+## [0.3.0] - 2026-12-16
+
+### Added
+- **Publishing & Typography Primitives (Rust + All Bindings)**:
+  - OpenType language tags (`MNG` / `TOD` / `MCH` / `SIB` + BCP-47 mapping), custom `OpenTypeFeature` overrides, and Variable Font `wght` weight axis in both shaping and vector outline extraction.
+  - Tate-chu-yoko (`RunOrientation::TateChuYoko`), supporting explicit spans and automatic short-digit upright horizontal-in-vertical runs (`auto_tate_chu_yoko_digits`).
+  - Paragraph indentation & tab stops (`first_line_indent`, `hanging_indent`, `tab_size` for `\t`) across both full layout and streaming pagination.
+  - Automatic suppression of Noto Sans Mongolian v3 diagnostic dashed boxes (`mvs.nominal`, standalone `FVS1–4`, `uni25CC`) while preserving effective contextual forms.
+- **macOS IMK & Apple SDK (`bindings/apple`)**:
+  - Shape cache management (`mgl_shape_cache_clear`, `mgl_shape_cache_set_capacity`, `MglGlyphPathCache.trim`, `MglFontRegistry.handleMemoryWarning`).
+  - `MglCoreGraphicsRenderer` ellipsis (`᠁`), span background/underline/strikethrough, `MglDiagnosticStyle` (`.wavy`, `.dotted`, `.solidSide`) + `diagnosticHitTest`, `MglLayoutCoordinator.measureSingleColumn`, non-activating transparent `MglNSLabel`, `MglImageExporter` (`@3x` PNG/JPEG/WebP offscreen cards), and `NSAccessibility` / iOS VoiceOver support.
+- **Android Native SDK (`rust/mgl_jni` + `bindings/android`)**:
+  - 3-ABI JNI Release builds (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and Release AAR (~1.9 MB) with `maven-publish` support.
+  - `MglCanvasRenderer` wavy diagnostics, `MglImageExporter`, `handleLowMemory`, TalkBack accessibility, and full `nativeLayoutLinesV2` / `nativeMeasureSize` parity.
+- **WebAssembly SDK (`rust/mgl_wasm` + `bindings/web`)**:
+  - Optimized `mgl_wasm_bg.wasm` (~364 KB gzip) with Node.js real-WASM E2E tests and npm `exports`/`files` packaging.
+- **Flutter SDK (`bindings/flutter`)**:
+  - `Semantics` accessibility on `RenderVerticalParagraph` & `RenderVerticalEditable`, distraction-free focus mode in the example editor, and `pub.dev` metadata.
+- **CI & Docs**:
+  - Full-platform SDK READMEs (`bindings/{flutter,apple,android,web}/README.md`), motivation & benchmark comparison in root `README.md`, and Android + WASM CI jobs in `.github/workflows/ci.yml`.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

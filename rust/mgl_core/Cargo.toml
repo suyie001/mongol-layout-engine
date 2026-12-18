@@ -1,8 +1,12 @@
 [package]
 name = "mgl_core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
+
+[features]
+default = ["legacy-encodings"]
+legacy-encodings = []
 
 [dependencies]
 harfrust = { version = "0.16.2", default-features = false, features = ["std"] }

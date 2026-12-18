@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:ffi/ffi.dart';
 import 'package:flutter/widgets.dart';
 
+import '../encoding/mgl_encoding.dart';
 import '../ffi/mgl_ffi_bindings.g.dart';
 import '../ffi/native_loader.dart';
 import '../fonts/mgl_font_registry.dart';
@@ -344,6 +345,8 @@ final class VerticalLayoutCoordinator {
     double tabSize = 0.0,
     int autoTateChuYokoDigits = 0,
     String? language,
+    MglEncoding encoding = MglEncoding.unicode,
+    MglEncodingMode encodingMode = MglEncodingMode.transcodeToUnicode,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
     final session = createSession(
@@ -364,6 +367,8 @@ final class VerticalLayoutCoordinator {
       tabSize: tabSize,
       autoTateChuYokoDigits: autoTateChuYokoDigits,
       language: language,
+      encoding: encoding,
+      encodingMode: encodingMode,
       widgetSpanSizes: widgetSpanSizes,
     );
     try {
@@ -393,6 +398,8 @@ final class VerticalLayoutCoordinator {
     double tabSize = 0.0,
     int autoTateChuYokoDigits = 0,
     String? language,
+    MglEncoding encoding = MglEncoding.unicode,
+    MglEncodingMode encodingMode = MglEncodingMode.transcodeToUnicode,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
     final flat = _flattenInlineSpan(textSpan, defaultStyle, widgetSpanSizes);
@@ -423,6 +430,8 @@ final class VerticalLayoutCoordinator {
         lineHeightFactor: lineHeightFactor,
         autoTateChuYokoDigits: autoTateChuYokoDigits,
         language: language,
+        encoding: encoding,
+        encodingMode: encodingMode,
         allocBytes: allocBytes,
         nativeAllocations: nativeAllocations,
       );
@@ -484,6 +493,8 @@ final class VerticalLayoutCoordinator {
     double tabSize = 0.0,
     int autoTateChuYokoDigits = 0,
     String? language,
+    MglEncoding encoding = MglEncoding.unicode,
+    MglEncodingMode encodingMode = MglEncodingMode.transcodeToUnicode,
     double caretThickness = 2.0,
     List<Size> widgetSpanSizes = const <Size>[],
   }) {
@@ -520,6 +531,8 @@ final class VerticalLayoutCoordinator {
         lineHeightFactor: lineHeightFactor,
         autoTateChuYokoDigits: autoTateChuYokoDigits,
         language: language,
+        encoding: encoding,
+        encodingMode: encodingMode,
         allocBytes: allocBytes,
         nativeAllocations: nativeAllocations,
       );
@@ -609,6 +622,8 @@ final class VerticalLayoutCoordinator {
     required double lineHeightFactor,
     int autoTateChuYokoDigits = 0,
     String? language,
+    MglEncoding encoding = MglEncoding.unicode,
+    MglEncodingMode encodingMode = MglEncodingMode.transcodeToUnicode,
     required Pointer<Uint8> Function(Uint8List) allocBytes,
     required List<Pointer<NativeType>> nativeAllocations,
   }) {
@@ -646,6 +661,8 @@ final class VerticalLayoutCoordinator {
       s.language_utf8 = encodeLang(defaultStyle, lenBox);
       s.language_len = lenBox[0];
       s.tate_chu_yoko = false;
+      s.encoding = encoding.index;
+      s.encoding_mode = encodingMode.index;
     } else {
       for (var i = 0; i < flatSpans.length; i++) {
         final src = flatSpans[i];
@@ -677,6 +694,8 @@ final class VerticalLayoutCoordinator {
         dst.language_utf8 = encodeLang(src.style, lenBox);
         dst.language_len = lenBox[0];
         dst.tate_chu_yoko = false;
+        dst.encoding = encoding.index;
+        dst.encoding_mode = encodingMode.index;
       }
     }
 

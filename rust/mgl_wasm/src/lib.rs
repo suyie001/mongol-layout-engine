@@ -146,6 +146,8 @@ impl WasmMglEngine {
             language: language.filter(|s| !s.trim().is_empty()),
             features: Vec::new(),
             tate_chu_yoko: false,
+            encoding: mgl_core::MglEncoding::Unicode,
+            encoding_mode: mgl_core::MglEncodingMode::TranscodeToUnicode,
         };
         let spans = [span];
         let runs = segment_with_options(text, &spans, auto_tate_chu_yoko_digits);

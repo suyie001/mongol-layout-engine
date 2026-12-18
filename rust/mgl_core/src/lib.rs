@@ -1,3 +1,4 @@
+pub mod encoding;
 pub mod font_registry;
 pub mod layout;
 pub mod line_breaker;
@@ -6,8 +7,12 @@ pub mod segmenter;
 pub mod shaper;
 
 /// Semantic version of the `mgl_core` layout engine.
-pub const MGL_CORE_VERSION: &str = "0.2.0";
+pub const MGL_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use encoding::{
+    MglEncoding, MglEncodingMode, convert_encoding, detect_encoding, is_menksoft_char,
+    is_menksoft_sticky, is_z52_char,
+};
 pub use font_registry::{FontError, FontRecord, FontRegistry};
 pub use layout::{Affinity, HitTestResult, VerticalLayout};
 pub use line_breaker::{

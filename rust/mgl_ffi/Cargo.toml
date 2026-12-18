@@ -1,11 +1,15 @@
 [package]
 name = "mgl_ffi"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = ["legacy-encodings"]
+legacy-encodings = ["mgl_core/legacy-encodings"]
 
 [dependencies]
 mgl_core = { path = "../mgl_core" }

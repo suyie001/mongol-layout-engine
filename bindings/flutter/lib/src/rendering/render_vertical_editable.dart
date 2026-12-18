@@ -16,6 +16,8 @@ final class RenderVerticalEditable extends RenderBox {
   RenderVerticalEditable({
     required this._value,
     required this._style,
+    this._richTextSpan,
+    this._textAlign = VerticalTextAlign.start,
     this._lineHeightFactor = 1.2,
     this._cursorColor = const Color(0xFF1D4ED8),
     this._cursorThickness = 2.0,
@@ -48,6 +50,22 @@ final class RenderVerticalEditable extends RenderBox {
   set style(TextStyle next) {
     if (_style == next) return;
     _style = next;
+    _invalidateLayout();
+  }
+
+  TextSpan? _richTextSpan;
+  TextSpan? get richTextSpan => _richTextSpan;
+  set richTextSpan(TextSpan? next) {
+    if (_richTextSpan == next) return;
+    _richTextSpan = next;
+    _invalidateLayout();
+  }
+
+  VerticalTextAlign _textAlign;
+  VerticalTextAlign get textAlign => _textAlign;
+  set textAlign(VerticalTextAlign next) {
+    if (_textAlign == next) return;
+    _textAlign = next;
     _invalidateLayout();
   }
 
@@ -136,6 +154,8 @@ final class RenderVerticalEditable extends RenderBox {
 
   String? _cachedText;
   TextStyle? _cachedStyle;
+  TextSpan? _cachedRichTextSpan;
+  VerticalTextAlign? _cachedTextAlign;
   double? _cachedLineHeightFactor;
   double? _cachedCursorThickness;
   double? _cachedMaxHeight;
@@ -167,6 +187,8 @@ final class RenderVerticalEditable extends RenderBox {
         _session != null &&
         _cachedText == _value.text &&
         _cachedStyle == _style &&
+        _cachedRichTextSpan == _richTextSpan &&
+        _cachedTextAlign == _textAlign &&
         _cachedLineHeightFactor == _lineHeightFactor &&
         _cachedCursorThickness == _cursorThickness &&
         _cachedMaxHeight == maxH;
@@ -176,15 +198,18 @@ final class RenderVerticalEditable extends RenderBox {
       _disposeSession();
 
       final session = VerticalLayoutCoordinator.createSession(
-        textSpan: TextSpan(text: _value.text, style: _style),
+        textSpan: _richTextSpan ?? TextSpan(text: _value.text, style: _style),
         defaultStyle: _style,
         maxHeight: maxH,
+        textAlign: _textAlign,
         lineHeightFactor: _lineHeightFactor,
         caretThickness: _cursorThickness,
       );
       _session = session;
       _cachedText = _value.text;
       _cachedStyle = _style;
+      _cachedRichTextSpan = _richTextSpan;
+      _cachedTextAlign = _textAlign;
       _cachedLineHeightFactor = _lineHeightFactor;
       _cachedCursorThickness = _cursorThickness;
       _cachedMaxHeight = maxH;

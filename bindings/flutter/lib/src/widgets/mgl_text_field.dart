@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../layout/utf8_utf16_mapper.dart';
+import '../layout/vertical_layout_coordinator.dart';
 import '../rendering/render_vertical_editable.dart';
 import 'mgl_selection_overlay.dart';
 import 'mgl_text.dart';
@@ -22,6 +25,7 @@ class MglTextField extends StatefulWidget {
     this.focusNode,
     this.writingMode = WritingMode.auto,
     this.style,
+    this.verticalTextAlign = VerticalTextAlign.start,
     this.lineHeightFactor = 1.2,
     this.cursorColor = const Color(0xFF1D4ED8),
     this.cursorThickness = 2.0,
@@ -43,6 +47,7 @@ class MglTextField extends StatefulWidget {
   final FocusNode? focusNode;
   final WritingMode writingMode;
   final TextStyle? style;
+  final VerticalTextAlign verticalTextAlign;
   final double lineHeightFactor;
   final Color cursorColor;
   final double cursorThickness;
@@ -170,6 +175,7 @@ class _MglTextFieldState extends State<MglTextField> {
         controller: _effectiveController,
         focusNode: _effectiveFocusNode,
         style: effectiveStyle,
+        verticalTextAlign: widget.verticalTextAlign,
         lineHeightFactor: widget.lineHeightFactor,
         cursorColor: widget.cursorColor,
         cursorThickness: widget.cursorThickness,
@@ -193,6 +199,7 @@ class _VerticalTextField extends StatefulWidget {
     required this.controller,
     required this.focusNode,
     required this.style,
+    required this.verticalTextAlign,
     required this.lineHeightFactor,
     required this.cursorColor,
     required this.cursorThickness,
@@ -211,6 +218,7 @@ class _VerticalTextField extends StatefulWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final TextStyle style;
+  final VerticalTextAlign verticalTextAlign;
   final double lineHeightFactor;
   final Color cursorColor;
   final double cursorThickness;
@@ -229,6 +237,8 @@ class _VerticalTextField extends StatefulWidget {
   State<_VerticalTextField> createState() => _VerticalTextFieldState();
 }
 
+enum _MouseDragMode { character, word, paragraph }
+
 class _VerticalTextFieldState extends State<_VerticalTextField>
     with TextInputClient {
   final GlobalKey _renderKey = GlobalKey();
@@ -244,6 +254,35 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
   bool _longPressInEmptySpace = false;
   String _lastKnownText = '';
   MglSelectionOverlay? _overlay;
+
+  // Desktop mouse click-drag / multi-click selection state
+  PointerDeviceKind _lastPointerKind = PointerDeviceKind.touch;
+  bool _mouseDragActive = false;
+  _MouseDragMode _mouseDragMode = _MouseDragMode.character;
+  int _mouseDragAnchor = 0;
+  TextRange _mouseAnchorRange = TextRange.empty;
+  DateTime? _lastMouseDownTime;
+  Offset? _lastMouseDownPos;
+  int _mouseClickCount = 0;
+
+  bool get _isDesktopPlatform {
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+      case TargetPlatform.linux:
+        return true;
+      case TargetPlatform.android:
+      case TargetPlatform.iOS:
+      case TargetPlatform.fuchsia:
+        return false;
+    }
+  }
+
+  bool _isMouseLike(PointerDeviceKind kind) =>
+      kind == PointerDeviceKind.mouse || kind == PointerDeviceKind.trackpad;
+
+  bool get _shouldShowTouchHandles =>
+      !_isDesktopPlatform && _lastPointerKind == PointerDeviceKind.touch;
 
   RenderVerticalEditable? get _renderEditable =>
       _renderKey.currentContext?.findRenderObject() as RenderVerticalEditable?;
@@ -434,16 +473,148 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
   void _syncOverlay() {
     final sel = widget.controller.selection;
     final hasRange = sel.isValid && !sel.isCollapsed;
-    if (!widget.focusNode.hasFocus || (!hasRange && !_showToolbar)) {
+    final showHandles = hasRange && _shouldShowTouchHandles;
+    final showToolbar = _showToolbar || (hasRange && _shouldShowTouchHandles);
+    if (!widget.focusNode.hasFocus || (!showHandles && !showToolbar)) {
       _overlay?.hide();
       return;
     }
     _ensureOverlay()?.update(
       selection: sel,
-      showHandles: hasRange,
-      showToolbar: _showToolbar || hasRange,
-      anchorGlobalPosition: hasRange ? null : _toolbarAnchorGlobal,
+      showHandles: showHandles,
+      showToolbar: showToolbar,
+      anchorGlobalPosition: _toolbarAnchorGlobal,
     );
+  }
+
+  TextRange _paragraphRangeAt(String text, int offset) {
+    if (text.isEmpty) return const TextRange(start: 0, end: 0);
+    final clamped = offset.clamp(0, text.length);
+    var start = clamped;
+    while (start > 0 && text.codeUnitAt(start - 1) != 0x0A) {
+      start--;
+    }
+    var end = clamped;
+    while (end < text.length && text.codeUnitAt(end) != 0x0A) {
+      end++;
+    }
+    return TextRange(start: start, end: end);
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _lastPointerKind = event.kind;
+    if (!_isMouseLike(event.kind)) return;
+    if ((event.buttons & kPrimaryMouseButton) == 0) return;
+
+    final ro = _renderEditable;
+    if (ro == null) return;
+
+    widget.focusNode.requestFocus();
+    _openInputConnection();
+    _showToolbar = false;
+    _toolbarAnchorGlobal = null;
+    _overlay?.hide();
+
+    final localPos = ro.globalToLocal(event.position);
+    final inText = _isInTextContent(ro, localPos);
+    final pos = inText
+        ? ro.getPositionForOffset(localPos).offset
+        : _emptySpaceCaretOffset(ro, localPos);
+
+    final now = DateTime.now();
+    final sameSpot = _lastMouseDownPos != null &&
+        (event.position - _lastMouseDownPos!).distance <= 18.0;
+    final rapid = _lastMouseDownTime != null &&
+        now.difference(_lastMouseDownTime!) <= const Duration(milliseconds: 400);
+    if (sameSpot && rapid) {
+      _mouseClickCount = (_mouseClickCount % 3) + 1;
+    } else {
+      _mouseClickCount = 1;
+    }
+    _lastMouseDownTime = now;
+    _lastMouseDownPos = event.position;
+
+    if (HardwareKeyboard.instance.isShiftPressed &&
+        widget.controller.selection.isValid) {
+      final anchor = widget.controller.selection.baseOffset
+          .clamp(0, widget.controller.text.length);
+      _mouseDragActive = true;
+      _mouseDragMode = _MouseDragMode.character;
+      _mouseDragAnchor = anchor;
+      widget.controller.selection = TextSelection(
+        baseOffset: anchor,
+        extentOffset: pos,
+      );
+      _scheduleGeometryAndScrollSync();
+      return;
+    }
+
+    if (_mouseClickCount == 1 || !inText) {
+      _mouseDragActive = true;
+      _mouseDragMode = _MouseDragMode.character;
+      _mouseDragAnchor = pos;
+      widget.controller.selection = TextSelection.collapsed(offset: pos);
+    } else if (_mouseClickCount == 2) {
+      final word = ro.getWordBoundary(pos);
+      _mouseDragActive = true;
+      _mouseDragMode = _MouseDragMode.word;
+      _mouseAnchorRange = word;
+      widget.controller.selection = TextSelection(
+        baseOffset: word.start,
+        extentOffset: word.end,
+      );
+    } else {
+      final para = _paragraphRangeAt(widget.controller.text, pos);
+      _mouseDragActive = true;
+      _mouseDragMode = _MouseDragMode.paragraph;
+      _mouseAnchorRange = para;
+      widget.controller.selection = TextSelection(
+        baseOffset: para.start,
+        extentOffset: para.end,
+      );
+    }
+    _scheduleGeometryAndScrollSync();
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (!_mouseDragActive || !_isMouseLike(event.kind)) return;
+    if ((event.buttons & kPrimaryMouseButton) == 0) {
+      _mouseDragActive = false;
+      return;
+    }
+    final ro = _renderEditable;
+    if (ro == null) return;
+    final pos = ro.getPositionForOffset(ro.globalToLocal(event.position)).offset;
+
+    switch (_mouseDragMode) {
+      case _MouseDragMode.character:
+        widget.controller.selection = TextSelection(
+          baseOffset: _mouseDragAnchor,
+          extentOffset: pos,
+        );
+      case _MouseDragMode.word:
+        final word = ro.getWordBoundary(pos);
+        final start = math.min(_mouseAnchorRange.start, word.start);
+        final end = math.max(_mouseAnchorRange.end, word.end);
+        widget.controller.selection = pos < _mouseAnchorRange.start
+            ? TextSelection(baseOffset: end, extentOffset: start)
+            : TextSelection(baseOffset: start, extentOffset: end);
+      case _MouseDragMode.paragraph:
+        final para = _paragraphRangeAt(widget.controller.text, pos);
+        final start = math.min(_mouseAnchorRange.start, para.start);
+        final end = math.max(_mouseAnchorRange.end, para.end);
+        widget.controller.selection = pos < _mouseAnchorRange.start
+            ? TextSelection(baseOffset: end, extentOffset: start)
+            : TextSelection(baseOffset: start, extentOffset: end);
+    }
+    _ensureCaretVisible();
+  }
+
+  void _handlePointerUpOrCancel() {
+    if (_mouseDragActive) {
+      _mouseDragActive = false;
+      _scheduleGeometryAndScrollSync();
+    }
   }
 
   bool _isInTextContent(RenderVerticalEditable ro, Offset localPos) {
@@ -566,12 +737,39 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
   }
 
   void _selectAll() {
-    _showToolbar = true;
+    _showToolbar = _shouldShowTouchHandles;
     widget.controller.selection = TextSelection(
       baseOffset: 0,
       extentOffset: widget.controller.text.length,
     );
   }
+
+  int _moveWordOffset(RenderVerticalEditable ro, String text, int offset, int direction) {
+    final len = text.length;
+    if (len == 0) return 0;
+    final mapper = Utf8Utf16Mapper(text);
+    var cur = offset.clamp(0, len);
+    if (direction < 0) {
+      if (cur == 0) return 0;
+      cur = mapper.previousCodePointOffset(cur);
+      while (cur > 0 && _isWhitespaceChar(text.codeUnitAt(cur))) {
+        cur = mapper.previousCodePointOffset(cur);
+      }
+      final word = ro.getWordBoundary(cur);
+      return word.start.clamp(0, len);
+    } else {
+      if (cur >= len) return len;
+      while (cur < len && _isWhitespaceChar(text.codeUnitAt(cur))) {
+        cur = mapper.nextCodePointOffset(cur);
+      }
+      if (cur >= len) return len;
+      final word = ro.getWordBoundary(cur);
+      return word.end.clamp(0, len);
+    }
+  }
+
+  bool _isWhitespaceChar(int codeUnit) =>
+      codeUnit == 0x20 || codeUnit == 0x09 || codeUnit == 0x0A || codeUnit == 0x0D;
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -589,9 +787,31 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
     final isShortcut =
         HardwareKeyboard.instance.isMetaPressed ||
         HardwareKeyboard.instance.isControlPressed;
+    final isAlt = HardwareKeyboard.instance.isAltPressed;
     final isShift = HardwareKeyboard.instance.isShiftPressed;
 
     if (isShortcut) {
+      if (event.logicalKey == LogicalKeyboardKey.keyZ) {
+        if (!widget.readOnly && widget.controller is MglTextEditingController) {
+          final mglCtrl = widget.controller as MglTextEditingController;
+          _showToolbar = false;
+          if (isShift) {
+            mglCtrl.redo();
+          } else {
+            mglCtrl.undo();
+          }
+          _scheduleGeometryAndScrollSync();
+          return KeyEventResult.handled;
+        }
+      }
+      if (event.logicalKey == LogicalKeyboardKey.keyY && !isShift) {
+        if (!widget.readOnly && widget.controller is MglTextEditingController) {
+          _showToolbar = false;
+          (widget.controller as MglTextEditingController).redo();
+          _scheduleGeometryAndScrollSync();
+          return KeyEventResult.handled;
+        }
+      }
       if (event.logicalKey == LogicalKeyboardKey.keyA) {
         _selectAll();
         return KeyEventResult.handled;
@@ -611,14 +831,36 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
     }
 
     int? nextOffset;
-    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-      nextOffset = ro.moveCaretVertically(sel.extentOffset, 1);
+    if (event.logicalKey == LogicalKeyboardKey.home) {
+      nextOffset = isShortcut ? 0 : _paragraphRangeAt(val.text, sel.extentOffset).start;
+    } else if (event.logicalKey == LogicalKeyboardKey.end) {
+      nextOffset = isShortcut
+          ? val.text.length
+          : _paragraphRangeAt(val.text, sel.extentOffset).end;
+    } else if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      if (isShortcut) {
+        nextOffset = _paragraphRangeAt(val.text, sel.extentOffset).end;
+      } else if (isAlt) {
+        nextOffset = _moveWordOffset(ro, val.text, sel.extentOffset, 1);
+      } else {
+        nextOffset = ro.moveCaretVertically(sel.extentOffset, 1);
+      }
     } else if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-      nextOffset = ro.moveCaretVertically(sel.extentOffset, -1);
+      if (isShortcut) {
+        nextOffset = _paragraphRangeAt(val.text, sel.extentOffset).start;
+      } else if (isAlt) {
+        nextOffset = _moveWordOffset(ro, val.text, sel.extentOffset, -1);
+      } else {
+        nextOffset = ro.moveCaretVertically(sel.extentOffset, -1);
+      }
     } else if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-      nextOffset = ro.moveCaretHorizontally(sel.extentOffset, 1);
+      nextOffset = isShortcut
+          ? val.text.length
+          : ro.moveCaretHorizontally(sel.extentOffset, 1);
     } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-      nextOffset = ro.moveCaretHorizontally(sel.extentOffset, -1);
+      nextOffset = isShortcut
+          ? 0
+          : ro.moveCaretHorizontally(sel.extentOffset, -1);
     }
 
     if (nextOffset != null) {
@@ -628,7 +870,7 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
           baseOffset: sel.baseOffset,
           extentOffset: nextOffset,
         );
-      } else if (!sel.isCollapsed && !isShift) {
+      } else if (!sel.isCollapsed && !isShift && !isShortcut && !isAlt) {
         // Collapse to direction side on plain arrow key when selection exists.
         final collapseTarget =
             (event.logicalKey == LogicalKeyboardKey.arrowUp ||
@@ -669,8 +911,16 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
       if (!sel.isCollapsed) {
         _replaceSelection('');
       } else if (sel.start > 0) {
-        final mapper = Utf8Utf16Mapper(val.text);
-        final prev = mapper.previousCodePointOffset(sel.start);
+        int prev;
+        if (isShortcut) {
+          final pStart = _paragraphRangeAt(val.text, sel.start).start;
+          prev = pStart < sel.start ? pStart : sel.start - 1;
+        } else if (isAlt) {
+          prev = _moveWordOffset(ro, val.text, sel.start, -1);
+        } else {
+          final mapper = Utf8Utf16Mapper(val.text);
+          prev = mapper.previousCodePointOffset(sel.start);
+        }
         final nextText = val.text.replaceRange(prev, sel.start, '');
         widget.controller.value = TextEditingValue(
           text: nextText,
@@ -685,8 +935,13 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
       if (!sel.isCollapsed) {
         _replaceSelection('');
       } else if (sel.end < val.text.length) {
-        final mapper = Utf8Utf16Mapper(val.text);
-        final next = mapper.nextCodePointOffset(sel.end);
+        int next;
+        if (isAlt) {
+          next = _moveWordOffset(ro, val.text, sel.end, 1);
+        } else {
+          final mapper = Utf8Utf16Mapper(val.text);
+          next = mapper.nextCodePointOffset(sel.end);
+        }
         final nextText = val.text.replaceRange(sel.end, next, '');
         widget.controller.value = TextEditingValue(
           text: nextText,
@@ -763,179 +1018,203 @@ class _VerticalTextFieldState extends State<_VerticalTextField>
       onKeyEvent: _handleKeyEvent,
       child: LayoutBuilder(
         builder: (context, viewportConstraints) {
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) {
-              widget.focusNode.requestFocus();
-              _openInputConnection();
-              final ro = _renderEditable;
-              if (ro == null) return;
-              final localPos = ro.globalToLocal(d.globalPosition);
-              final pos = _isInTextContent(ro, localPos)
-                  ? ro.getPositionForOffset(localPos).offset
-                  : _emptySpaceCaretOffset(ro, localPos);
-              _showToolbar = false;
-              _toolbarAnchorGlobal = null;
-              widget.controller.selection = TextSelection.collapsed(
-                offset: pos,
-              );
-              _scheduleGeometryAndScrollSync();
-            },
-            onSecondaryTapUp: (d) {
-              _showContextMenuAt(d.globalPosition);
-            },
-            onDoubleTapDown: (d) {
-              final ro = _renderEditable;
-              if (ro != null) {
-                _lastDoubleTapLocal = ro.globalToLocal(d.globalPosition);
-              }
-            },
-            onDoubleTap: () {
-              final ro = _renderEditable;
-              final local = _lastDoubleTapLocal;
-              if (ro == null || local == null) return;
-              widget.focusNode.requestFocus();
-              _openInputConnection();
-              if (!_isInTextContent(ro, local)) {
-                _showToolbar = true;
-                _toolbarAnchorGlobal = ro.localToGlobal(local);
-                widget.controller.selection = TextSelection.collapsed(
-                  offset: widget.controller.text.length,
-                );
-                _scheduleGeometryAndScrollSync();
-                return;
-              }
-              final pos = ro.getPositionForOffset(local).offset;
-              final word = ro.getWordBoundary(pos);
-              _showToolbar = true;
-              _toolbarAnchorGlobal = null;
-              widget.controller.selection = TextSelection(
-                baseOffset: word.start,
-                extentOffset: word.end,
-              );
-              _scheduleGeometryAndScrollSync();
-            },
-            onLongPressStart: (d) {
-              final ro = _renderEditable;
-              if (ro == null) return;
-              widget.focusNode.requestFocus();
-              _openInputConnection();
-              final localPos = ro.globalToLocal(d.globalPosition);
-              if (!_isInTextContent(ro, localPos)) {
-                _longPressInEmptySpace = true;
-                _dragAnchorOffset = null;
-                _showToolbar = true;
-                _toolbarAnchorGlobal = d.globalPosition;
-                widget.controller.selection = TextSelection.collapsed(
-                  offset: _emptySpaceCaretOffset(ro, localPos),
-                );
-                if (widget.focusNode.hasFocus) {
-                  _syncOverlay();
-                } else {
-                  setState(() {});
+          return MouseRegion(
+            cursor: SystemMouseCursors.verticalText,
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _handlePointerDown,
+              onPointerMove: _handlePointerMove,
+              onPointerUp: (_) => _handlePointerUpOrCancel(),
+              onPointerCancel: (_) => _handlePointerUpOrCancel(),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) {
+                  if (_isMouseLike(_lastPointerKind)) return;
+                  widget.focusNode.requestFocus();
+                  _openInputConnection();
+                  final ro = _renderEditable;
+                  if (ro == null) return;
+                  final localPos = ro.globalToLocal(d.globalPosition);
+                  final pos = _isInTextContent(ro, localPos)
+                      ? ro.getPositionForOffset(localPos).offset
+                      : _emptySpaceCaretOffset(ro, localPos);
+                  _showToolbar = false;
+                  _toolbarAnchorGlobal = null;
+                  widget.controller.selection = TextSelection.collapsed(
+                    offset: pos,
+                  );
                   _scheduleGeometryAndScrollSync();
-                }
-                return;
-              }
-              _longPressInEmptySpace = false;
-              final pos = ro.getPositionForOffset(localPos).offset;
-              final word = ro.getWordBoundary(pos);
-              _dragAnchorOffset = word.start;
-              _showToolbar = false;
-              _toolbarAnchorGlobal = null;
-              widget.controller.selection = TextSelection(
-                baseOffset: word.start,
-                extentOffset: word.end,
-              );
-            },
-            onLongPressMoveUpdate: (d) {
-              if (_longPressInEmptySpace) return;
-              final ro = _renderEditable;
-              final anchor = _dragAnchorOffset;
-              if (ro == null || anchor == null) return;
-              final pos = ro
-                  .getPositionForOffset(ro.globalToLocal(d.globalPosition))
-                  .offset;
-              widget.controller.selection = TextSelection(
-                baseOffset: anchor,
-                extentOffset: pos,
-              );
-            },
-            onLongPressEnd: (d) {
-              _dragAnchorOffset = null;
-              if (_longPressInEmptySpace) {
-                _longPressInEmptySpace = false;
-                _toolbarAnchorGlobal = d.globalPosition;
-              }
-              _showToolbar = true;
-              if (widget.focusNode.hasFocus) {
-                _syncOverlay();
-              } else {
-                setState(() {});
-                _scheduleGeometryAndScrollSync();
-              }
-            },
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minWidth: viewportConstraints.hasBoundedWidth
-                      ? viewportConstraints.maxWidth
-                      : 0.0,
-                  minHeight: viewportConstraints.hasBoundedHeight
-                      ? viewportConstraints.maxHeight
-                      : 0.0,
-                ),
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Stack(
-                    alignment: Alignment.topLeft,
-                    children: [
-                      if (showHint)
-                        IgnorePointer(
-                          child: MglText(
-                            widget.hintText!,
-                            writingMode: WritingMode.verticalLr,
+                },
+                onSecondaryTapUp: (d) {
+                  _showContextMenuAt(d.globalPosition);
+                },
+                onDoubleTapDown: (d) {
+                  if (_isMouseLike(_lastPointerKind)) return;
+                  final ro = _renderEditable;
+                  if (ro != null) {
+                    _lastDoubleTapLocal = ro.globalToLocal(d.globalPosition);
+                  }
+                },
+                onDoubleTap: () {
+                  if (_isMouseLike(_lastPointerKind)) return;
+                  final ro = _renderEditable;
+                  final local = _lastDoubleTapLocal;
+                  if (ro == null || local == null) return;
+                  widget.focusNode.requestFocus();
+                  _openInputConnection();
+                  if (!_isInTextContent(ro, local)) {
+                    _showToolbar = true;
+                    _toolbarAnchorGlobal = ro.localToGlobal(local);
+                    widget.controller.selection = TextSelection.collapsed(
+                      offset: widget.controller.text.length,
+                    );
+                    _scheduleGeometryAndScrollSync();
+                    return;
+                  }
+                  final pos = ro.getPositionForOffset(local).offset;
+                  final word = ro.getWordBoundary(pos);
+                  _showToolbar = _shouldShowTouchHandles;
+                  _toolbarAnchorGlobal = null;
+                  widget.controller.selection = TextSelection(
+                    baseOffset: word.start,
+                    extentOffset: word.end,
+                  );
+                  _scheduleGeometryAndScrollSync();
+                },
+                onLongPressStart: (d) {
+                  if (_isMouseLike(_lastPointerKind)) return;
+                  final ro = _renderEditable;
+                  if (ro == null) return;
+                  widget.focusNode.requestFocus();
+                  _openInputConnection();
+                  final localPos = ro.globalToLocal(d.globalPosition);
+                  if (!_isInTextContent(ro, localPos)) {
+                    _longPressInEmptySpace = true;
+                    _dragAnchorOffset = null;
+                    _showToolbar = true;
+                    _toolbarAnchorGlobal = d.globalPosition;
+                    widget.controller.selection = TextSelection.collapsed(
+                      offset: _emptySpaceCaretOffset(ro, localPos),
+                    );
+                    if (widget.focusNode.hasFocus) {
+                      _syncOverlay();
+                    } else {
+                      setState(() {});
+                      _scheduleGeometryAndScrollSync();
+                    }
+                    return;
+                  }
+                  _longPressInEmptySpace = false;
+                  final pos = ro.getPositionForOffset(localPos).offset;
+                  final word = ro.getWordBoundary(pos);
+                  _dragAnchorOffset = word.start;
+                  _showToolbar = false;
+                  _toolbarAnchorGlobal = null;
+                  widget.controller.selection = TextSelection(
+                    baseOffset: word.start,
+                    extentOffset: word.end,
+                  );
+                },
+                onLongPressMoveUpdate: (d) {
+                  if (_isMouseLike(_lastPointerKind) || _longPressInEmptySpace) {
+                    return;
+                  }
+                  final ro = _renderEditable;
+                  final anchor = _dragAnchorOffset;
+                  if (ro == null || anchor == null) return;
+                  final pos = ro
+                      .getPositionForOffset(ro.globalToLocal(d.globalPosition))
+                      .offset;
+                  widget.controller.selection = TextSelection(
+                    baseOffset: anchor,
+                    extentOffset: pos,
+                  );
+                },
+                onLongPressEnd: (d) {
+                  if (_isMouseLike(_lastPointerKind)) return;
+                  _dragAnchorOffset = null;
+                  if (_longPressInEmptySpace) {
+                    _longPressInEmptySpace = false;
+                    _toolbarAnchorGlobal = d.globalPosition;
+                  }
+                  _showToolbar = true;
+                  if (widget.focusNode.hasFocus) {
+                    _syncOverlay();
+                  } else {
+                    setState(() {});
+                    _scheduleGeometryAndScrollSync();
+                  }
+                },
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: viewportConstraints.hasBoundedWidth
+                          ? viewportConstraints.maxWidth
+                          : 0.0,
+                      minHeight: viewportConstraints.hasBoundedHeight
+                          ? viewportConstraints.maxHeight
+                          : 0.0,
+                    ),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Stack(
+                        alignment: Alignment.topLeft,
+                        children: [
+                          if (showHint)
+                            IgnorePointer(
+                              child: MglText(
+                                widget.hintText!,
+                                writingMode: WritingMode.verticalLr,
+                                lineHeightFactor: widget.lineHeightFactor,
+                                style:
+                                    widget.hintStyle ??
+                                    widget.style.copyWith(
+                                      color: const Color(0xFF9CA3AF),
+                                    ),
+                              ),
+                            ),
+                          MglVerticalEditableLeaf(
+                            key: _renderKey,
+                            value: val,
+                            style: widget.style,
+                            richTextSpan: widget.controller.buildTextSpan(
+                              context: context,
+                              style: widget.style,
+                              withComposing: false,
+                            ),
+                            textAlign: widget.verticalTextAlign,
                             lineHeightFactor: widget.lineHeightFactor,
-                            style:
-                                widget.hintStyle ??
-                                widget.style.copyWith(
-                                  color: const Color(0xFF9CA3AF),
-                                ),
+                            cursorColor: widget.cursorColor,
+                            cursorThickness: widget.cursorThickness,
+                            showCursor:
+                                widget.focusNode.hasFocus &&
+                                !widget.readOnly &&
+                                _cursorVisible,
+                            selectionColor: widget.selectionColor,
+                            composingUnderlineColor:
+                                widget.composingUnderlineColor,
+                            readOnly: widget.readOnly,
+                            isFocused: widget.focusNode.hasFocus,
+                            onSemanticsSetSelection: (selection) {
+                              widget.controller.selection = selection;
+                            },
+                            onSemanticsSetText: widget.readOnly
+                                ? null
+                                : (nextText) {
+                                    widget.controller.value = TextEditingValue(
+                                      text: nextText,
+                                      selection: TextSelection.collapsed(
+                                        offset: nextText.length,
+                                      ),
+                                    );
+                                    widget.onChanged?.call(nextText);
+                                  },
                           ),
-                        ),
-                      MglVerticalEditableLeaf(
-                        key: _renderKey,
-                        value: val,
-                        style: widget.style,
-                        lineHeightFactor: widget.lineHeightFactor,
-                        cursorColor: widget.cursorColor,
-                        cursorThickness: widget.cursorThickness,
-                        showCursor:
-                            widget.focusNode.hasFocus &&
-                            !widget.readOnly &&
-                            _cursorVisible,
-                        selectionColor: widget.selectionColor,
-                        composingUnderlineColor: widget.composingUnderlineColor,
-                        readOnly: widget.readOnly,
-                        isFocused: widget.focusNode.hasFocus,
-                        onSemanticsSetSelection: (selection) {
-                          widget.controller.selection = selection;
-                        },
-                        onSemanticsSetText: widget.readOnly
-                            ? null
-                            : (nextText) {
-                                widget.controller.value = TextEditingValue(
-                                  text: nextText,
-                                  selection: TextSelection.collapsed(
-                                    offset: nextText.length,
-                                  ),
-                                );
-                                widget.onChanged?.call(nextText);
-                              },
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),

@@ -42,10 +42,23 @@ void main(List<String> args) async {
     ];
 
     final cargoDir = File(cargoExe).parent.path;
-    final currentPath = Platform.environment['PATH'] ?? '';
+    final pathKey = Platform.isWindows
+        ? (Platform.environment.keys.firstWhere(
+            (k) => k.toLowerCase() == 'path',
+            orElse: () => 'PATH',
+          ))
+        : 'PATH';
+    final currentPath = Platform.environment[pathKey] ?? '';
+    final pathSep = Platform.isWindows ? ';' : ':';
+    final extraPaths = Platform.isWindows
+        ? <String>[cargoDir]
+        : <String>[cargoDir, '/opt/homebrew/bin', '/usr/local/bin'];
     final env = <String, String>{
       ...Platform.environment,
-      'PATH': '$cargoDir:/opt/homebrew/bin:/usr/local/bin:$currentPath',
+      pathKey: <String>[
+        ...extraPaths,
+        if (currentPath.isNotEmpty) currentPath,
+      ].join(pathSep),
     };
 
     // Configure Android NDK clang linker automatically when cross-compiling for Android.
@@ -151,8 +164,24 @@ void _addRustDependencies(Directory rustDir, BuildOutputBuilder output) {
 }
 
 String _findCargoExecutable() {
+  if (Platform.isWindows) {
+    final userProfile = Platform.environment['USERPROFILE'] ?? '';
+    final cargoHome = Platform.environment['CARGO_HOME'] ?? '';
+    final candidates = <String>[
+      if (cargoHome.isNotEmpty) '$cargoHome\\bin\\cargo.exe',
+      if (userProfile.isNotEmpty) '$userProfile\\.cargo\\bin\\cargo.exe',
+    ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) {
+        return path;
+      }
+    }
+    return 'cargo.exe';
+  }
   final home = Platform.environment['HOME'] ?? '';
+  final cargoHome = Platform.environment['CARGO_HOME'] ?? '';
   final candidates = <String>[
+    if (cargoHome.isNotEmpty) '$cargoHome/bin/cargo',
     if (home.isNotEmpty) '$home/.cargo/bin/cargo',
     '/opt/homebrew/bin/cargo',
     '/usr/local/bin/cargo',

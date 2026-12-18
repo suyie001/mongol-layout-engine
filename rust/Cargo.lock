@@ -329,7 +329,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mgl_core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "harfrust",
  "skrifa",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "mgl_ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cbindgen",
  "mgl_core",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "mgl_jni"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jni",
  "mgl_core",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "mgl_wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mgl_core",
  "wasm-bindgen",

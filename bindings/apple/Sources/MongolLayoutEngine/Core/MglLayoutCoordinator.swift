@@ -443,7 +443,9 @@ public enum MglLayoutCoordinator {
                     inline_height: 0,
                     language_utf8: langPtr,
                     language_len: UInt(langBytes.count),
-                    tate_chu_yoko: item.style.tateChuYoko
+                    tate_chu_yoko: item.style.tateChuYoko,
+                    encoding: 0,
+                    encoding_mode: 0
                 )
             )
         }
@@ -611,7 +613,9 @@ public enum MglLayoutCoordinator {
                     inline_height: 0,
                     language_utf8: nil,
                     language_len: 0,
-                    tate_chu_yoko: style.tateChuYoko
+                    tate_chu_yoko: style.tateChuYoko,
+                    encoding: 0,
+                    encoding_mode: 0
                 )
                 return mgl_itemize_and_shape(textBuf.baseAddress, UInt(textBuf.count), &span, 1)
             }
@@ -732,7 +736,9 @@ public enum MglLayoutCoordinator {
                     inline_height: 0,
                     language_utf8: nil,
                     language_len: 0,
-                    tate_chu_yoko: style.tateChuYoko
+                    tate_chu_yoko: style.tateChuYoko,
+                    encoding: 0,
+                    encoding_mode: 0
                 )
                 return mgl_itemize_and_shape(textBuf.baseAddress, UInt(textBuf.count), &span, 1)
             }

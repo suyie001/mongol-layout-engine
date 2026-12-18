@@ -66,14 +66,47 @@ jobs:
         working-directory: bindings/apple
         run: swift test
 
-  web:
-    name: Web TypeScript SDK Tests
+  android:
+    name: Android Native SDK (JNI & Release AAR)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build Android JNI libraries
+        run: bash scripts/build_android_jni.sh
+      - name: Run Android unit tests and assemble Release AAR
+        working-directory: bindings/android
+        run: ./gradlew :mgl-android:testDebugUnitTest :mgl-android:assembleRelease
+
+  web:
+    name: WebAssembly & TypeScript SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Run Web tests
+      - name: Build WASM package
+        run: bash scripts/build_wasm.sh
+      - name: Run Web tests (unit + WASM E2E)
         working-directory: bindings/web
         run: npm test

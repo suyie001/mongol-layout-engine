@@ -11,6 +11,26 @@ final class MglFfiBindings {
 
   ffi.Pointer<ffi.Char> mgl_version() => raw.mgl_version();
 
+  int mgl_detect_encoding(ffi.Pointer<ffi.Uint8> text_utf8, int text_len) =>
+      raw.mgl_detect_encoding(text_utf8, text_len);
+
+  ffi.Pointer<ffi.Uint8> mgl_convert_encoding(
+    ffi.Pointer<ffi.Uint8> text_utf8,
+    int text_len,
+    int src_encoding,
+    int dst_encoding,
+    ffi.Pointer<ffi.UintPtr> out_len,
+  ) => raw.mgl_convert_encoding(
+    text_utf8,
+    text_len,
+    src_encoding,
+    dst_encoding,
+    out_len,
+  );
+
+  void mgl_string_free(ffi.Pointer<ffi.Uint8> ptr, int byte_len) =>
+      raw.mgl_string_free(ptr, byte_len);
+
   int mgl_font_register(
     ffi.Pointer<ffi.Uint8> family_utf8,
     int family_len,

@@ -447,11 +447,17 @@ fn compute_central_spine_em(
     const DEFAULT_CENTRAL_SPINE_EM: f32 = 0.40;
     let upem = f32::from(units_per_em.max(1));
 
-    // 1. Prefer U+180A (Mongolian Nirugu) outline vertical midpoint in horizontal coordinates.
-    if let Some(gid) = font
+    // 1. Prefer U+180A (Unicode Nirugu), falling back to U+E26C (Menksoft PUA Nirugu) for legacy fonts.
+    let nirugu_gid = font
         .charmap()
         .map_unicode('\u{180A}')
         .filter(|gid| gid.to_u32() != 0)
+        .or_else(|| {
+            font.charmap()
+                .map_unicode('\u{E26C}')
+                .filter(|gid| gid.to_u32() != 0)
+        });
+    if let Some(gid) = nirugu_gid
         && let Some(outline) = font.outline_glyphs().get(gid)
     {
         let mut sink = SpineBoundsSink::new();

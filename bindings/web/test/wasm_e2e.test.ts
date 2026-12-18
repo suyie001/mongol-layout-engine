@@ -5,6 +5,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { unpackLayoutSnapshot, unpackPageSlices } from '../src/types.ts';
+import { Utf8Utf16Mapper } from '../src/utf8Utf16Mapper.ts';
+import {
+  caretRectForOffset,
+  hitTestLayout,
+  selectionRectsForRange,
+  wordBoundaryAt,
+} from '../src/editorController.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(__dirname, '../pkg');
@@ -21,7 +28,7 @@ test('WASM end-to-end: font register, v0.3 Tate-chu-yoko, indents, pagination & 
 
   const engine = new mod.WasmMglEngine();
   try {
-    assert.equal(engine.version(), '0.2.0');
+    assert.ok(engine.version().startsWith('0.'));
 
     const fontBytes = fs.readFileSync(fontPath);
     const fontId = engine.register_font('NotoSansMongolian', 400, false, 0, true, fontBytes);
@@ -101,6 +108,18 @@ test('WASM end-to-end: font register, v0.3 Tate-chu-yoko, indents, pagination & 
     // Cache memory governance.
     engine.shape_cache_set_capacity(32);
     engine.shape_cache_clear();
+
+    // Editor geometry: hitTest, caretRect, multi-column selectionRects, and NNBSP wordBoundary.
+    const mapper = new Utf8Utf16Mapper(text);
+    const caret = caretRectForOffset(layout, mapper, 0, 20.0);
+    assert.ok(caret.width > 0 && caret.height > 0);
+    const hit0 = hitTestLayout(layout, mapper, layout.lines[0].x + 2, 1);
+    assert.equal(hit0, 0);
+    const selRects = selectionRectsForRange(layout, mapper, 0, text.length);
+    assert.ok(selRects.length >= 2);
+    const nnbspIdx = text.indexOf('\u202F');
+    const [wStart, wEnd] = wordBoundaryAt(text, nnbspIdx);
+    assert.equal(text.slice(wStart, wEnd), 'ᠮᠣᠩᠭᠣᠯ\u202Fᠤᠨ');
 
     engine.free_layout(layoutId);
     engine.free_shaped(shapedId);

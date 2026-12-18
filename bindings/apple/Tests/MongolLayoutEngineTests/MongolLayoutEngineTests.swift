@@ -34,7 +34,7 @@ final class MongolLayoutEngineTests: XCTestCase {
 
     func test02FontRegistryAndGlyphPathCache() throws {
         MglFontRegistry.shared.clearAll()
-        XCTAssertEqual(MglFontRegistry.engineVersion(), "0.2.0")
+        XCTAssertEqual(MglFontRegistry.engineVersion(), "0.3.0")
         XCTAssertTrue(MglFontRegistry.shared.hasInvokedNative)
 
         let fontId = try MglFontRegistry.shared.registerFile(

@@ -11,6 +11,49 @@ import 'dart:ffi' as ffi;
 @ffi.Native<ffi.Pointer<ffi.Char> Function()>()
 external ffi.Pointer<ffi.Char> mgl_version();
 
+/// Detects the dominant Mongolian encoding in `text_utf8`:
+/// `0 = Unicode`, `1 = Menksoft`, `2 = Z52`.
+///
+/// # Safety
+/// `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+@ffi.Native<ffi.Uint8 Function(ffi.Pointer<ffi.Uint8>, ffi.UintPtr)>()
+external int mgl_detect_encoding(
+  ffi.Pointer<ffi.Uint8> text_utf8,
+  int text_len,
+);
+
+/// Converts UTF-8 text between Mongolian encodings (`0 = Unicode`, `1 = Menksoft`, `2 = Z52`).
+///
+/// Writes the output byte length (excluding trailing NUL) to `*out_len` and returns a heap
+/// pointer that must be freed with [`mgl_string_free`].
+///
+/// # Safety
+/// - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+/// - `out_len` may be null or a valid writable pointer.
+@ffi.Native<
+  ffi.Pointer<ffi.Uint8> Function(
+    ffi.Pointer<ffi.Uint8>,
+    ffi.UintPtr,
+    ffi.Uint8,
+    ffi.Uint8,
+    ffi.Pointer<ffi.UintPtr>,
+  )
+>()
+external ffi.Pointer<ffi.Uint8> mgl_convert_encoding(
+  ffi.Pointer<ffi.Uint8> text_utf8,
+  int text_len,
+  int src_encoding,
+  int dst_encoding,
+  ffi.Pointer<ffi.UintPtr> out_len,
+);
+
+/// Frees a buffer previously returned by [`mgl_convert_encoding`].
+///
+/// # Safety
+/// `ptr` and `byte_len` must match the return value and `*out_len` of [`mgl_convert_encoding`].
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Uint8>, ffi.UintPtr)>()
+external void mgl_string_free(ffi.Pointer<ffi.Uint8> ptr, int byte_len);
+
 /// Registers an OpenType font from UTF-8 family name and raw font bytes.
 ///
 /// Returns a positive `font_id` on success, or `0` on invalid input or invalid font data.
@@ -504,6 +547,14 @@ final class MglSpanInput extends ffi.Struct {
   /// When `true`, renders this span horizontally upright inside a single vertical column (纵中横).
   @ffi.Bool()
   external bool tate_chu_yoko;
+
+  /// Input encoding: `0 = Unicode`, `1 = Menksoft`, `2 = Z52`.
+  @ffi.Uint8()
+  external int encoding;
+
+  /// Legacy rendering mode: `0 = TranscodeToUnicode`, `1 = DirectRender`.
+  @ffi.Uint8()
+  external int encoding_mode;
 }
 
 final class MglFallbackRunC extends ffi.Struct {

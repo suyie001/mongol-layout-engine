@@ -15,3 +15,14 @@ export {
   drawVerticalLayout,
   type OutlineProvider,
 } from './canvasRenderer.ts';
+export {
+  MglCanvasEditor,
+  wordBoundaryAt,
+  hitTestLayout,
+  caretRectForOffset,
+  selectionRectsForRange,
+  drawVerticalSelectionAndCaret,
+  type MglRect,
+  type MglCanvasPaintState,
+  type MglCanvasEditorOptions,
+} from './editorController.ts';

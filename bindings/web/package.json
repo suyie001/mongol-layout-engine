@@ -1,10 +1,28 @@
 {
   "name": "@mongol-layout-engine/web",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Traditional Mongolian (TB-LR) WebAssembly + Canvas2D layout and editing SDK.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/suyie001/mongol-layout-engine.git",
+    "directory": "bindings/web"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./pkg/*": "./pkg/*"
+  },
+  "files": [
+    "dist",
+    "pkg",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc",
     "build:wasm": "bash ../../scripts/build_wasm.sh",

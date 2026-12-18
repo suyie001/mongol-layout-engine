@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -383,6 +384,127 @@ void main() {
 
       expect(controller.selection.isCollapsed, isTrue);
       expect(find.text('Paste'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Desktop macOS mouse click-drag, double/triple-click, Shift+click work natively with zero touch handles',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+      });
+
+      MglFontRegistry.registerBytes(
+        family: 'NotoSansMongolian',
+        bytes: File(_fontPath).readAsBytesSync(),
+        isDefault: true,
+      );
+
+      const sample = 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ\u{202F}ᠲᠦ\nᠬᠦᠮᠦᠨ ᠪᠦᠷ';
+      final controller = MglTextEditingController(text: sample);
+      final focusNode = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        focusNode.dispose();
+      });
+
+      await tester.pumpWidget(
+        _wrapWithOverlay(
+          SizedBox(
+            width: 340,
+            height: 220,
+            child: MglTextField(
+              controller: controller,
+              focusNode: focusNode,
+              writingMode: WritingMode.verticalLr,
+              style: const TextStyle(
+                fontFamily: 'NotoSansMongolian',
+                fontSize: 22,
+                color: Color(0xFF111827),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Desktop horizontal I-beam cursor for vertical text is present.
+      final mouseRegion = tester.widget<MouseRegion>(find.byType(MouseRegion).first);
+      expect(mouseRegion.cursor, SystemMouseCursors.verticalText);
+
+      final ro = tester.renderObject<RenderVerticalEditable>(
+        find.byType(MglVerticalEditableLeaf),
+      );
+      final pStart = ro.localToGlobal(ro.getCaretRectForOffset(0).center);
+      final pMid = ro.localToGlobal(
+        ro.getCaretRectForOffset('ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ'.length).center,
+      );
+
+      // 2. Instant mouse click-and-drag selects smoothly with NO long press, NO blue handles, NO auto popup.
+      final drag = await tester.startGesture(
+        pStart,
+        kind: PointerDeviceKind.mouse,
+        buttons: kPrimaryMouseButton,
+      );
+      await tester.pump();
+      await drag.moveTo(pMid);
+      await tester.pump();
+      await drag.up();
+      await tester.pumpAndSettle();
+
+      expect(controller.selection.isCollapsed, isFalse);
+      expect(controller.selection.start, 0);
+      expect(controller.selection.end, greaterThanOrEqualTo(5));
+      expect(find.text('Copy'), findsNothing); // No unsolicited mobile bubble on mouse drag.
+      expect(find.byKey(const ValueKey('mgl-selection-handle-start')), findsNothing);
+      expect(find.byKey(const ValueKey('mgl-selection-handle-end')), findsNothing);
+
+      // 3. Double-click with mouse selects full NNBSP word without blue handles.
+      final pWord = ro.localToGlobal(ro.getCaretRectForOffset(2).center);
+      await tester.tapAt(pWord, kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(pWord, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(controller.selection.textInside(sample), 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ');
+      expect(find.text('Copy'), findsNothing);
+      expect(find.byKey(const ValueKey('mgl-selection-handle-start')), findsNothing);
+      expect(find.byKey(const ValueKey('mgl-selection-handle-end')), findsNothing);
+
+      // 4. Triple-click with mouse selects the entire first paragraph.
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(pWord, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(controller.selection.textInside(sample), 'ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ\u{202F}ᠲᠦ');
+
+      // 5. Right-click opens context menu while keeping blue handles hidden.
+      await tester.tapAt(pWord, kind: PointerDeviceKind.mouse, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy'), findsOneWidget);
+      expect(find.byKey(const ValueKey('mgl-selection-handle-start')), findsNothing);
+      expect(find.byKey(const ValueKey('mgl-selection-handle-end')), findsNothing);
+
+      // 6. Cmd+Z undoes edits and Cmd+Shift+Z redoes them cleanly.
+      controller.selection = TextSelection.collapsed(offset: controller.text.length);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      final afterEnter = controller.text;
+      expect(afterEnter, '$sample\n');
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(controller.text, sample);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+      expect(controller.text, afterEnter);
 
       await tester.pumpWidget(const SizedBox.shrink());
     },

@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../encoding/mgl_encoding.dart';
 import '../layout/vertical_layout_coordinator.dart';
 import '../rendering/render_vertical_paragraph.dart';
 import 'writing_mode.dart';
@@ -33,6 +34,8 @@ class MglText extends StatelessWidget {
     this.tabSize = 0.0,
     this.autoTateChuYokoDigits = 0,
     this.language,
+    this.encoding = MglEncoding.unicode,
+    this.encodingMode = MglEncodingMode.transcodeToUnicode,
   }) : textSpan = null;
 
   /// Creates a dual-engine rich text widget displaying [textSpan] (supporting
@@ -59,6 +62,8 @@ class MglText extends StatelessWidget {
     this.tabSize = 0.0,
     this.autoTateChuYokoDigits = 0,
     this.language,
+    this.encoding = MglEncoding.unicode,
+    this.encodingMode = MglEncodingMode.transcodeToUnicode,
   }) : data = null;
 
   /// Plain string content when constructed via [MglText].
@@ -125,6 +130,12 @@ class MglText extends StatelessWidget {
   /// Optional OpenType/BCP-47 language tag (`'MNG'`, `'TOD'`, `'MCH'`, `'SIB'`, etc.).
   final String? language;
 
+  /// Character encoding of the input text (`unicode`, `menksoft`, or `z52`).
+  final MglEncoding encoding;
+
+  /// Rendering mode for non-Unicode encodings (`transcodeToUnicode` or `directRender`).
+  final MglEncodingMode encodingMode;
+
   @override
   Widget build(BuildContext context) {
     final plainText = data ?? _extractPlainText(textSpan!);
@@ -157,7 +168,16 @@ class MglText extends StatelessWidget {
     final effectiveStyle = style != null
         ? defaultTextStyle.merge(style)
         : defaultTextStyle;
-    final rootSpan = textSpan ?? TextSpan(text: data);
+    final shouldTranscode = encoding != MglEncoding.unicode &&
+        encodingMode == MglEncodingMode.transcodeToUnicode;
+    final effectiveData = (data != null && shouldTranscode)
+        ? MglEncodingConverter.convert(
+            data!,
+            from: encoding,
+            to: MglEncoding.unicode,
+          )
+        : data;
+    final rootSpan = textSpan ?? TextSpan(text: effectiveData);
     final widgetChildren = _extractWidgetSpanChildren(rootSpan);
 
     final effectiveEllipsis =
@@ -179,6 +199,8 @@ class MglText extends StatelessWidget {
       tabSize: tabSize,
       autoTateChuYokoDigits: autoTateChuYokoDigits,
       language: language,
+      encoding: shouldTranscode ? MglEncoding.unicode : encoding,
+      encodingMode: encodingMode,
       children: widgetChildren,
     );
   }
@@ -201,6 +223,8 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
     required this.tabSize,
     required this.autoTateChuYokoDigits,
     required this.language,
+    required this.encoding,
+    required this.encodingMode,
     required super.children,
   });
 
@@ -219,6 +243,8 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
   final double tabSize;
   final int autoTateChuYokoDigits;
   final String? language;
+  final MglEncoding encoding;
+  final MglEncodingMode encodingMode;
 
   @override
   RenderVerticalParagraph createRenderObject(BuildContext context) {
@@ -238,6 +264,8 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
       tabSize: tabSize,
       autoTateChuYokoDigits: autoTateChuYokoDigits,
       language: language,
+      encoding: encoding,
+      encodingMode: encodingMode,
     );
   }
 
@@ -261,7 +289,9 @@ final class _VerticalRichText extends MultiChildRenderObjectWidget {
       ..hangingIndent = hangingIndent
       ..tabSize = tabSize
       ..autoTateChuYokoDigits = autoTateChuYokoDigits
-      ..language = language;
+      ..language = language
+      ..encoding = encoding
+      ..encodingMode = encodingMode;
   }
 }
 

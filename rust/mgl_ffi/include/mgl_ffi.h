@@ -40,6 +40,14 @@ typedef struct MglSpanInput {
    * When `true`, renders this span horizontally upright inside a single vertical column (纵中横).
    */
   bool tate_chu_yoko;
+  /**
+   * Input encoding: `0 = Unicode`, `1 = Menksoft`, `2 = Z52`.
+   */
+  uint8_t encoding;
+  /**
+   * Legacy rendering mode: `0 = TranscodeToUnicode`, `1 = DirectRender`.
+   */
+  uint8_t encoding_mode;
 } MglSpanInput;
 
 typedef struct MglFallbackRunC {
@@ -211,6 +219,39 @@ extern "C" {
  * Returns a static NUL-terminated UTF-8 version string for the `mgl_ffi` library.
  */
 const char *mgl_version(void);
+
+/**
+ * Detects the dominant Mongolian encoding in `text_utf8`:
+ * `0 = Unicode`, `1 = Menksoft`, `2 = Z52`.
+ *
+ * # Safety
+ * `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+ */
+uint8_t mgl_detect_encoding(const uint8_t *text_utf8, uintptr_t text_len);
+
+/**
+ * Converts UTF-8 text between Mongolian encodings (`0 = Unicode`, `1 = Menksoft`, `2 = Z52`).
+ *
+ * Writes the output byte length (excluding trailing NUL) to `*out_len` and returns a heap
+ * pointer that must be freed with [`mgl_string_free`].
+ *
+ * # Safety
+ * - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+ * - `out_len` may be null or a valid writable pointer.
+ */
+uint8_t *mgl_convert_encoding(const uint8_t *text_utf8,
+                              uintptr_t text_len,
+                              uint8_t src_encoding,
+                              uint8_t dst_encoding,
+                              uintptr_t *out_len);
+
+/**
+ * Frees a buffer previously returned by [`mgl_convert_encoding`].
+ *
+ * # Safety
+ * `ptr` and `byte_len` must match the return value and `*out_len` of [`mgl_convert_encoding`].
+ */
+void mgl_string_free(uint8_t *ptr, uintptr_t byte_len);
 
 /**
  * Registers an OpenType font from UTF-8 family name and raw font bytes.

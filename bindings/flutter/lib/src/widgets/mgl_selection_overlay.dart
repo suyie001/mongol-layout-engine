@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../layout/vertical_layout_coordinator.dart';
 import '../rendering/render_vertical_editable.dart';
 
 /// Manages vertical draggable selection handles and a left/right-anchored
@@ -128,6 +129,7 @@ final class MglSelectionOverlay {
             behavior: HitTestBehavior.opaque,
             onPanUpdate: (d) => onStartHandleDrag(d.globalPosition),
             child: _VerticalSelectionHandle(
+              key: const ValueKey('mgl-selection-handle-start'),
               color: handleColor,
               isStart: true,
             ),
@@ -144,6 +146,7 @@ final class MglSelectionOverlay {
             behavior: HitTestBehavior.opaque,
             onPanUpdate: (d) => onEndHandleDrag(d.globalPosition),
             child: _VerticalSelectionHandle(
+              key: const ValueKey('mgl-selection-handle-end'),
               color: handleColor,
               isStart: false,
             ),
@@ -263,6 +266,7 @@ final class _MenuAction {
 
 final class _VerticalSelectionHandle extends StatelessWidget {
   const _VerticalSelectionHandle({
+    super.key,
     required this.color,
     required this.isStart,
   });
@@ -295,6 +299,8 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
     super.key,
     required this.value,
     required this.style,
+    this.richTextSpan,
+    this.textAlign = VerticalTextAlign.start,
     required this.lineHeightFactor,
     required this.cursorColor,
     required this.cursorThickness,
@@ -309,6 +315,8 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
 
   final TextEditingValue value;
   final TextStyle style;
+  final TextSpan? richTextSpan;
+  final VerticalTextAlign textAlign;
   final double lineHeightFactor;
   final Color cursorColor;
   final double cursorThickness;
@@ -325,6 +333,8 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
     return RenderVerticalEditable(
       value: value,
       style: style,
+      richTextSpan: richTextSpan,
+      textAlign: textAlign,
       lineHeightFactor: lineHeightFactor,
       cursorColor: cursorColor,
       cursorThickness: cursorThickness,
@@ -346,6 +356,8 @@ final class MglVerticalEditableLeaf extends LeafRenderObjectWidget {
     renderObject
       ..value = value
       ..style = style
+      ..richTextSpan = richTextSpan
+      ..textAlign = textAlign
       ..lineHeightFactor = lineHeightFactor
       ..cursorColor = cursorColor
       ..cursorThickness = cursorThickness

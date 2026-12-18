@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 
+import '../encoding/mgl_encoding.dart';
 import '../layout/vertical_layout_coordinator.dart';
 import 'glyph_path_cache.dart';
 
@@ -35,6 +36,8 @@ final class RenderVerticalParagraph extends RenderBox
     this._tabSize = 0.0,
     this._autoTateChuYokoDigits = 0,
     this._language,
+    this._encoding = MglEncoding.unicode,
+    this._encodingMode = MglEncodingMode.transcodeToUnicode,
     GlyphPathCache? pathCache,
   }) : _pathCache = pathCache ?? GlyphPathCache.shared;
 
@@ -158,6 +161,22 @@ final class RenderVerticalParagraph extends RenderBox
     _invalidateLayout();
   }
 
+  MglEncoding _encoding;
+  MglEncoding get encoding => _encoding;
+  set encoding(MglEncoding value) {
+    if (_encoding == value) return;
+    _encoding = value;
+    _invalidateLayout();
+  }
+
+  MglEncodingMode _encodingMode;
+  MglEncodingMode get encodingMode => _encodingMode;
+  set encodingMode(MglEncodingMode value) {
+    if (_encodingMode == value) return;
+    _encodingMode = value;
+    _invalidateLayout();
+  }
+
   GlyphPathCache _pathCache;
   GlyphPathCache get pathCache => _pathCache;
   set pathCache(GlyphPathCache value) {
@@ -232,6 +251,8 @@ final class RenderVerticalParagraph extends RenderBox
       tabSize: _tabSize,
       autoTateChuYokoDigits: _autoTateChuYokoDigits,
       language: _language,
+      encoding: _encoding,
+      encodingMode: _encodingMode,
       widgetSpanSizes: childSizes,
     );
     _layoutResult = result;
@@ -326,6 +347,8 @@ final class RenderVerticalParagraph extends RenderBox
       tabSize: _tabSize,
       autoTateChuYokoDigits: _autoTateChuYokoDigits,
       language: _language,
+      encoding: _encoding,
+      encodingMode: _encodingMode,
       widgetSpanSizes: childSizes,
     );
   }
@@ -429,8 +452,22 @@ ui.Picture recordVerticalLinePicture({
           canvas.translate(g.x, g.y + g.xOffset);
           canvas.rotate(math.pi / 2);
           canvas.translate(0.0, spineShift - g.yOffset);
+          final isItalic = (style.fontStyle ?? defaultStyle.fontStyle) == FontStyle.italic;
+          if (isItalic) {
+            canvas.skew(-0.22, 0.0);
+          }
           canvas.scale(fontSize, fontSize);
           canvas.drawPath(path, fillPaint);
+          final weightVal = (style.fontWeight ?? defaultStyle.fontWeight)?.value ?? 400;
+          if (weightVal >= 600) {
+            final boldPaint = Paint()
+              ..color = textColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = weightVal >= 700 ? 0.042 : 0.025
+              ..strokeJoin = StrokeJoin.round
+              ..isAntiAlias = true;
+            canvas.drawPath(path, boldPaint);
+          }
           canvas.restore();
         }
         break;
@@ -488,11 +525,33 @@ ui.Picture recordVerticalLinePicture({
 
       if (decoration.contains(TextDecoration.underline)) {
         final ux = line.x + line.width - strokeWidth * 0.5;
-        canvas.drawLine(
-          Offset(ux, run.y),
-          Offset(ux, run.y + run.height),
-          decoPaint,
-        );
+        final decoStyle = style.decorationStyle ?? defaultStyle.decorationStyle;
+        if (decoStyle == TextDecorationStyle.wavy) {
+          final wavePath = Path()..moveTo(ux, run.y);
+          const waveLen = 6.0;
+          const amp = 1.8;
+          double y = run.y;
+          bool right = true;
+          while (y < run.y + run.height) {
+            final nextY = math.min(y + waveLen * 0.5, run.y + run.height);
+            final midY = (y + nextY) * 0.5;
+            wavePath.quadraticBezierTo(
+              ux + (right ? amp : -amp),
+              midY,
+              ux,
+              nextY,
+            );
+            y = nextY;
+            right = !right;
+          }
+          canvas.drawPath(wavePath, decoPaint);
+        } else {
+          canvas.drawLine(
+            Offset(ux, run.y),
+            Offset(ux, run.y + run.height),
+            decoPaint,
+          );
+        }
       }
       if (decoration.contains(TextDecoration.lineThrough)) {
         final sx = line.centerBaselineX;

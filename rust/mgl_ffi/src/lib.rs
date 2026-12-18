@@ -4,10 +4,11 @@ use std::slice;
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use mgl_core::{
-    Affinity, ExternalMetrics, FontRegistry, InlineObject, LayoutConfig, OutlineCommand,
-    ParagraphShapeCache, PositionedRunKind, RunOrientation, ShapedParagraph, TextSpanInput,
-    VerticalLayout, VerticalLineBreaker, VerticalTextAlign, extract_outline_with_weight,
-    measure_size, paginate_shaped, segment_with_options, shape_runs_cached,
+    Affinity, ExternalMetrics, FontRegistry, InlineObject, LayoutConfig, MglEncoding,
+    MglEncodingMode, OutlineCommand, ParagraphShapeCache, PositionedRunKind, RunOrientation,
+    ShapedParagraph, TextSpanInput, VerticalLayout, VerticalLineBreaker, VerticalTextAlign,
+    convert_encoding, detect_encoding, extract_outline_with_weight, measure_size, paginate_shaped,
+    segment_with_options, shape_runs_cached,
 };
 
 static REGISTRY: OnceLock<RwLock<FontRegistry>> = OnceLock::new();
@@ -41,6 +42,10 @@ pub struct MglSpanInput {
     pub language_len: usize,
     /// When `true`, renders this span horizontally upright inside a single vertical column (纵中横).
     pub tate_chu_yoko: bool,
+    /// Input encoding: `0 = Unicode`, `1 = Menksoft`, `2 = Z52`.
+    pub encoding: u8,
+    /// Legacy rendering mode: `0 = TranscodeToUnicode`, `1 = DirectRender`.
+    pub encoding_mode: u8,
 }
 
 #[repr(C)]
@@ -250,7 +255,76 @@ fn encode_orientation(orientation: RunOrientation) -> u8 {
 /// Returns a static NUL-terminated UTF-8 version string for the `mgl_ffi` library.
 #[unsafe(no_mangle)]
 pub extern "C" fn mgl_version() -> *const c_char {
-    c"0.2.0".as_ptr()
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
+}
+
+/// Detects the dominant Mongolian encoding in `text_utf8`:
+/// `0 = Unicode`, `1 = Menksoft`, `2 = Z52`.
+///
+/// # Safety
+/// `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_detect_encoding(text_utf8: *const u8, text_len: usize) -> u8 {
+    if text_utf8.is_null() || text_len == 0 {
+        return MglEncoding::Unicode as u8;
+    }
+    let bytes = unsafe { slice::from_raw_parts(text_utf8, text_len) };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return MglEncoding::Unicode as u8;
+    };
+    detect_encoding(text) as u8
+}
+
+/// Converts UTF-8 text between Mongolian encodings (`0 = Unicode`, `1 = Menksoft`, `2 = Z52`).
+///
+/// Writes the output byte length (excluding trailing NUL) to `*out_len` and returns a heap
+/// pointer that must be freed with [`mgl_string_free`].
+///
+/// # Safety
+/// - `text_utf8` must be valid for `text_len` bytes when `text_len > 0`.
+/// - `out_len` may be null or a valid writable pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_convert_encoding(
+    text_utf8: *const u8,
+    text_len: usize,
+    src_encoding: u8,
+    dst_encoding: u8,
+    out_len: *mut usize,
+) -> *mut u8 {
+    let input = if text_utf8.is_null() || text_len == 0 {
+        ""
+    } else {
+        let bytes = unsafe { slice::from_raw_parts(text_utf8, text_len) };
+        std::str::from_utf8(bytes).unwrap_or("")
+    };
+    let mut converted = convert_encoding(
+        input,
+        MglEncoding::from_u8(src_encoding),
+        MglEncoding::from_u8(dst_encoding),
+    )
+    .into_bytes();
+    let byte_len = converted.len();
+    converted.push(0); // NUL terminator for C convenience
+    let mut boxed = converted.into_boxed_slice();
+    let ptr = boxed.as_mut_ptr();
+    std::mem::forget(boxed);
+    if !out_len.is_null() {
+        unsafe { *out_len = byte_len };
+    }
+    ptr
+}
+
+/// Frees a buffer previously returned by [`mgl_convert_encoding`].
+///
+/// # Safety
+/// `ptr` and `byte_len` must match the return value and `*out_len` of [`mgl_convert_encoding`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mgl_string_free(ptr: *mut u8, byte_len: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    let slice_ptr = ptr::slice_from_raw_parts_mut(ptr, byte_len + 1);
+    unsafe { drop(Box::from_raw(slice_ptr)) };
 }
 
 /// Registers an OpenType font from UTF-8 family name and raw font bytes.
@@ -523,6 +597,8 @@ pub unsafe extern "C" fn mgl_itemize_and_shape_v2(
                 language,
                 features: Vec::new(),
                 tate_chu_yoko: s.tate_chu_yoko,
+                encoding: MglEncoding::from_u8(s.encoding),
+                encoding_mode: MglEncodingMode::from_u8(s.encoding_mode),
             });
         }
         parsed
@@ -1383,6 +1459,8 @@ mod tests {
             language_utf8: ptr::null(),
             language_len: 0,
             tate_chu_yoko: false,
+            encoding: 0,
+            encoding_mode: 0,
         };
 
         let shaped = unsafe { mgl_itemize_and_shape(text.as_ptr(), text.len(), &span, 1) };
@@ -1536,5 +1614,65 @@ mod tests {
 
         mgl_shape_cache_set_capacity(512);
         assert_eq!(shape_cache().lock().unwrap().capacity(), 512);
+    }
+
+    #[test]
+    fn ffi_encoding_convert_detect_and_direct_render() {
+        let uni = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ";
+        assert_eq!(
+            unsafe { mgl_detect_encoding(uni.as_ptr(), uni.len()) },
+            MglEncoding::Unicode as u8
+        );
+
+        let mut menk_len = 0usize;
+        let menk_ptr = unsafe {
+            mgl_convert_encoding(
+                uni.as_ptr(),
+                uni.len(),
+                MglEncoding::Unicode as u8,
+                MglEncoding::Menksoft as u8,
+                &mut menk_len,
+            )
+        };
+        assert!(!menk_ptr.is_null() && menk_len > 0);
+        let menk = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(menk_ptr, menk_len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { mgl_string_free(menk_ptr, menk_len) };
+
+        assert_eq!(
+            unsafe { mgl_detect_encoding(menk.as_ptr(), menk.len()) },
+            MglEncoding::Menksoft as u8
+        );
+
+        let mut back_len = 0usize;
+        let back_ptr = unsafe {
+            mgl_convert_encoding(
+                menk.as_ptr(),
+                menk.len(),
+                MglEncoding::Menksoft as u8,
+                MglEncoding::Unicode as u8,
+                &mut back_len,
+            )
+        };
+        let back = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(back_ptr, back_len))
+                .unwrap()
+                .to_owned()
+        };
+        unsafe { mgl_string_free(back_ptr, back_len) };
+        assert_eq!(back, uni);
+
+        let mut span = TextSpanInput::plain(0..menk.len(), 20.0);
+        span.encoding = MglEncoding::Menksoft;
+        span.encoding_mode = MglEncodingMode::DirectRender;
+        let runs = segment_with_options(&menk, &[span], 0);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs[0].kind,
+            mgl_core::TextRunKind::Shaped(mgl_core::ScriptKind::Mongolian)
+        );
     }
 }

@@ -29,7 +29,8 @@ WritingMode resolveWritingMode(String text, WritingMode mode) {
 
 bool _isMongolianRune(int rune) {
   return (rune >= 0x1800 && rune <= 0x18AF) ||
-      (rune >= 0x11660 && rune <= 0x1167F);
+      (rune >= 0x11660 && rune <= 0x1167F) ||
+      (rune >= 0xE234 && rune <= 0xE34F); // Menksoft PUA Mongolian
 }
 
 bool _isSkippableLeadingRune(int rune) {

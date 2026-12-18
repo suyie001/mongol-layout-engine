@@ -313,6 +313,8 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeI
         language: None,
         features: Vec::new(),
         tate_chu_yoko: false,
+        encoding: mgl_core::MglEncoding::Unicode,
+        encoding_mode: mgl_core::MglEncodingMode::TranscodeToUnicode,
     };
 
     let spans = [span];
@@ -701,6 +703,8 @@ pub extern "system" fn Java_dev_mongollayout_engine_core_MglNativeBridge_nativeI
         language: lang_opt,
         features: Vec::new(),
         tate_chu_yoko: false,
+        encoding: mgl_core::MglEncoding::Unicode,
+        encoding_mode: mgl_core::MglEncodingMode::TranscodeToUnicode,
     };
 
     let spans = [span];

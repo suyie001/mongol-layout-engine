@@ -1,5 +1,9 @@
 use std::ops::Range;
 
+use crate::encoding::{
+    MglEncoding, MglEncodingMode, is_menksoft_char, is_menksoft_sticky, is_z52_char,
+};
+
 /// Orientation of a run within a TB-LR vertical column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunOrientation {
@@ -57,6 +61,10 @@ pub struct TextSpanInput {
     pub features: Vec<OpenTypeFeature>,
     /// When `true`, renders this span horizontally upright inside a single column (纵中横).
     pub tate_chu_yoko: bool,
+    /// Character encoding of this span (`Unicode`, `Menksoft`, or `Z52`).
+    pub encoding: MglEncoding,
+    /// Rendering strategy for legacy encodings (`TranscodeToUnicode` or `DirectRender`).
+    pub encoding_mode: MglEncodingMode,
 }
 
 impl TextSpanInput {
@@ -74,6 +82,8 @@ impl TextSpanInput {
             language: None,
             features: Vec::new(),
             tate_chu_yoko: false,
+            encoding: MglEncoding::Unicode,
+            encoding_mode: MglEncodingMode::TranscodeToUnicode,
         }
     }
 }
@@ -263,7 +273,16 @@ pub fn segment_with_options(
             continue;
         }
 
-        segment_span_slice(text, start, end, span_index, auto_tate_chu_yoko_digits, &mut runs);
+        segment_span_slice(
+            text,
+            start,
+            end,
+            span_index,
+            auto_tate_chu_yoko_digits,
+            span.encoding,
+            span.encoding_mode,
+            &mut runs,
+        );
     }
 
     runs
@@ -326,6 +345,8 @@ fn segment_span_slice(
     span_end: usize,
     span_index: usize,
     auto_tate_chu_yoko_digits: u8,
+    encoding: MglEncoding,
+    encoding_mode: MglEncodingMode,
     out: &mut Vec<TextRun>,
 ) {
     let mut active_script: Option<(usize, ScriptKind)> = None;
@@ -461,8 +482,14 @@ fn segment_span_slice(
             continue;
         }
 
-        // 5. Mongolian script & joining controls (U+202F, U+180E, FVS1-4, Nirugu)
-        if is_mongolian_char(ch) || is_mongolian_sticky(ch) {
+        // 5. Mongolian script & joining controls (Unicode, plus Menksoft/Z52 in DirectRender mode)
+        let is_legacy_direct_mongolian = encoding_mode == MglEncodingMode::DirectRender
+            && match encoding {
+                MglEncoding::Menksoft => is_menksoft_char(ch) || is_menksoft_sticky(ch),
+                MglEncoding::Z52 => is_z52_char(ch),
+                MglEncoding::Unicode => false,
+            };
+        if is_mongolian_char(ch) || is_mongolian_sticky(ch) || is_legacy_direct_mongolian {
             extend_script(&mut active_script, pos, ScriptKind::Mongolian, span_index, out);
             pos += ch_len;
             continue;

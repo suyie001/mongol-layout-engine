@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mongol_layout_engine — WebAssembly + Canvas2D Demo</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
+    .container { max-width: 1080px; margin: 0 auto; display: grid; gap: 16px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px; }
+    h1 { margin: 0; font-size: 1.35rem; }
+    .badge { font-size: 0.8rem; background: #dbeafe; color: #1d4ed8; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; background: #fff; padding: 14px 16px; border-radius: 12px; border: 1px solid #e2e8f0; }
+    .controls label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; }
+    .controls button { background: #1d4ed8; color: #fff; border: none; padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 0.85rem; }
+    .controls button.secondary { background: #475569; }
+    .stage { background: #fff; border: 1px solid #cbd5e1; border-radius: 14px; padding: 12px; overflow-x: auto; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05); }
+    canvas { display: block; width: 100%; height: 420px; cursor: text; }
+    .metrics { font-size: 0.85rem; color: #475569; display: flex; flex-wrap: wrap; gap: 18px; }
+    .source-box { width: 100%; min-height: 76px; font-family: ui-monospace, monospace; font-size: 0.9rem; padding: 10px; border-radius: 10px; border: 1px solid #cbd5e1; box-sizing: border-box; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>mongol_layout_engine · WebAssembly + Canvas2D Interactive Demo</h1>
+      <span class="badge" id="status">Loading WASM (~364 KB gzip)…</span>
+    </header>
+
+    <div class="controls">
+      <label>Font Size: <input id="fontSize" type="range" min="16" max="42" value="26" /><span id="fontSizeVal">26px</span></label>
+      <label>Align:
+        <select id="align">
+          <option value="0">Start</option>
+          <option value="1">Center</option>
+          <option value="2">End</option>
+          <option value="3" selected>Justify</option>
+        </select>
+      </label>
+      <label><input id="tcy" type="checkbox" checked /> Auto Tate-chu-yoko (2026)</label>
+      <label><input id="indent" type="checkbox" checked /> First-line Indent</label>
+      <button id="benchBtn" class="secondary">Benchmark 100K Pagination</button>
+      <button id="exportBtn">Export PNG</button>
+    </div>
+
+    <div class="stage">
+      <canvas id="canvas"></canvas>
+    </div>
+
+    <div class="metrics" id="metrics">Ready.</div>
+
+    <textarea id="rawInput" class="source-box" aria-label="Source text"></textarea>
+  </div>
+
+  <script type="module">
+    import init, { WasmMglEngine } from '../pkg/mgl_wasm.js';
+
+    const DEFAULT_TEXT =
+      'ᠮᠣᠩᠭᠣᠯ\u202Fᠤᠨ ᠪᠢᠴᠢᠭ\u202Fᠲᠦ 2026 传统蒙古文 《竖排》 WASM 🎯\n' +
+      'ᠬᠦᠮᠦᠨ ᠪᠦᠷᠢ ᠲᠥᠷᠥᠬᠦ\u202Fᠡᠴᠡ ᠡᠷᠬᠡ ᠴᠢᠯᠥᠭᠡᠲᠡᠢ ᠪᠥᠭᠡᠳ ᠨᠡᠷ᠎ᠡ ᠲᠥᠷᠥ ᠡᠷᠬᠡ ᠲᠡᠭᠰᠢ ᠪᠠᠶᠢᠨ᠎ᠠ᠃';
+
+    const statusEl = document.getElementById('status');
+    const metricsEl = document.getElementById('metrics');
+    const canvas = document.getElementById('canvas');
+    const rawInput = document.getElementById('rawInput');
+    const fontSizeInput = document.getElementById('fontSize');
+    const fontSizeVal = document.getElementById('fontSizeVal');
+    const alignSelect = document.getElementById('align');
+    const tcyCheck = document.getElementById('tcy');
+    const indentCheck = document.getElementById('indent');
+
+    rawInput.value = DEFAULT_TEXT;
+
+    await init();
+    const engine = new WasmMglEngine();
+    const fontResp = await fetch('../../../assets/fonts/NotoSansMongolian-Regular.ttf');
+    if (!fontResp.ok) {
+      statusEl.textContent = 'Start HTTP server from repo root (python3 -m http.server 8080)';
+      throw new Error('Font fetch failed');
+    }
+    const fontBytes = new Uint8Array(await fontResp.arrayBuffer());
+    const fontId = engine.register_font('NotoSansMongolian', 400, false, 0, true, fontBytes);
+    statusEl.textContent = `WASM v${engine.version()} Ready · Font #${fontId} (${(fontBytes.length / 1024).toFixed(0)} KB)`;
+
+    const pathCache = new Map();
+    function getPath(fId, gId) {
+      const k = `${fId}:${gId}`;
+      if (pathCache.has(k)) return pathCache.get(k);
+      const raw = engine.extract_outline(fId, gId);
+      if (raw.length < 3 || raw[0] === 0) return null;
+      const verbs = raw[2] | 0;
+      if (verbs === 0) { pathCache.set(k, null); return null; }
+      const p = new Path2D();
+      let ci = 3 + verbs;
+      for (let i = 0; i < verbs; i++) {
+        switch (raw[3 + i] | 0) {
+          case 0: p.moveTo(raw[ci], -raw[ci + 1]); ci += 2; break;
+          case 1: p.lineTo(raw[ci], -raw[ci + 1]); ci += 2; break;
+          case 2: p.quadraticCurveTo(raw[ci], -raw[ci + 1], raw[ci + 2], -raw[ci + 3]); ci += 4; break;
+          case 3: p.bezierCurveTo(raw[ci], -raw[ci + 1], raw[ci + 2], -raw[ci + 3], raw[ci + 4], -raw[ci + 5]); ci += 6; break;
+          case 4: p.closePath(); break;
+        }
+      }
+      pathCache.set(k, p);
+      return p;
+    }
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    function unpackSnapshot(snap, fbTexts) {
+      let i = 0;
+      const width = snap[i++], height = snap[i++];
+      const didExceed = snap[i++] !== 0;
+      const consumedByteEnd = snap[i++] | 0;
+      const lineCount = snap[i++] | 0;
+      const lines = [];
+      for (let li = 0; li < lineCount; li++) {
+        const line = {
+          x: snap[i++], width: snap[i++], height: snap[i++],
+          centerBaselineX: snap[i++], byteStart: snap[i++] | 0, byteEnd: snap[i++] | 0,
+          runs: [],
+        };
+        const runCount = snap[i++] | 0;
+        for (let ri = 0; ri < runCount; ri++) {
+          const kind = snap[i++] | 0;
+          const orient = snap[i++] | 0;
+          const refId = snap[i++] | 0;
+          const run = {
+            kind, orient, refId,
+            x: snap[i++], y: snap[i++], width: snap[i++], height: snap[i++],
+            fontSize: snap[i++], centralSpineEm: snap[i++],
+            byteStart: snap[i++] | 0, byteEnd: snap[i++] | 0,
+            fallbackText: kind === 1 ? fbTexts.get(refId) : undefined,
+            glyphs: [],
+          };
+          const gCount = snap[i++] | 0;
+          for (let gi = 0; gi < gCount; gi++) {
+            run.glyphs.push({
+              glyphId: snap[i++] | 0, x: snap[i++], y: snap[i++],
+              advance: snap[i++], xOffset: snap[i++], yOffset: snap[i++],
+              clusterByte: snap[i++] | 0,
+            });
+          }
+          line.runs.push(run);
+        }
+        lines.push(line);
+      }
+      return { width, height, didExceed, consumedByteEnd, lines };
+    }
+
+    function measureFallbacks(ctx, text, shapedId, fontSize) {
+      const rawFbs = engine.fallback_runs(shapedId);
+      const utf8 = encoder.encode(text);
+      const fbTexts = new Map();
+      const metrics = [];
+      ctx.font = `${fontSize}px system-ui, sans-serif`;
+      for (let i = 0; i + 6 < rawFbs.length; i += 7) {
+        const fbId = rawFbs[i] | 0;
+        const bStart = rawFbs[i + 1] | 0;
+        const bEnd = rawFbs[i + 2] | 0;
+        const orient = rawFbs[i + 4] | 0;
+        const seg = decoder.decode(utf8.subarray(bStart, bEnd));
+        fbTexts.set(fbId, seg);
+        const w = Math.max(fontSize * 0.6, ctx.measureText(seg).width);
+        if (orient === 0 || orient === 2) {
+          metrics.push(fbId, Math.min(w, fontSize * 1.1), fontSize * 1.15);
+        } else {
+          metrics.push(fbId, fontSize * 1.15, w);
+        }
+      }
+      return { fbTexts, extArr: new Float32Array(metrics) };
+    }
+
+    function render() {
+      const text = rawInput.value;
+      const fontSize = Number(fontSizeInput.value);
+      fontSizeVal.textContent = `${fontSize}px`;
+      const dpr = window.devicePixelRatio || 1;
+      const cssW = canvas.clientWidth || 960;
+      const cssH = canvas.clientHeight || 420;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      const maxH = cssH - 36;
+      const ctx = canvas.getContext('2d');
+
+      const t0 = performance.now();
+      const shapedId = engine.itemize_and_shape_v2(
+        text, 'NotoSansMongolian', 400, false, fontSize, 1.35, 'MNG', tcyCheck.checked ? 2 : 0,
+      );
+      const { fbTexts, extArr } = measureFallbacks(ctx, text, shapedId, fontSize);
+      const layoutId = engine.layout_lines_v2(
+        shapedId, extArr, maxH, Infinity, Number(alignSelect.value),
+        undefined, 0, 6, 12, indentCheck.checked ? fontSize * 2 : 0, 0, fontSize * 4, fontSize, 1.35, 0,
+      );
+      const snap = engine.layout_snapshot(layoutId);
+      const layout = unpackSnapshot(snap, fbTexts);
+      engine.free_layout(layoutId);
+      engine.free_shaped(shapedId);
+      const dt = performance.now() - t0;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+      ctx.translate(18, 18);
+      ctx.fillStyle = '#0f172a';
+
+      for (const line of layout.lines) {
+        for (const run of line.runs) {
+          if (run.kind === 0) {
+            const spine = (run.centralSpineEm || 0.4) * run.fontSize;
+            for (const g of run.glyphs) {
+              const p = getPath(run.refId, g.glyphId);
+              if (!p) continue;
+              ctx.save();
+              ctx.translate(g.x, g.y + g.xOffset);
+              ctx.rotate(Math.PI / 2);
+              ctx.translate(0, spine - g.yOffset);
+              ctx.scale(run.fontSize, run.fontSize);
+              ctx.fill(p);
+              ctx.restore();
+            }
+          } else if (run.kind === 1 && run.fallbackText) {
+            ctx.save();
+            ctx.font = `${run.fontSize}px system-ui, sans-serif`;
+            ctx.textBaseline = 'top';
+            if (run.orient === 0) {
+              ctx.fillText(run.fallbackText, run.x, run.y);
+            } else if (run.orient === 2) {
+              const w = ctx.measureText(run.fallbackText).width || run.width;
+              const sx = w > run.width ? run.width / w : 1;
+              ctx.translate(line.centerBaselineX - (w * sx) * 0.5, run.y);
+              if (sx < 1) ctx.scale(sx, 1);
+              ctx.fillText(run.fallbackText, 0, 0);
+            } else {
+              ctx.translate(run.x + run.width, run.y);
+              ctx.rotate(Math.PI / 2);
+              ctx.fillText(run.fallbackText, 0, 0);
+            }
+            ctx.restore();
+          }
+        }
+      }
+
+      metricsEl.textContent =
+        `Layout: ${dt.toFixed(2)} ms · Columns: ${layout.lines.length} · ` +
+        `Size: ${layout.width.toFixed(0)}×${layout.height.toFixed(0)} px · ` +
+        `Glyph Path Cache: ${pathCache.size}`;
+    }
+
+    for (const el of [rawInput, fontSizeInput, alignSelect, tcyCheck, indentCheck]) {
+      el.addEventListener('input', render);
+      el.addEventListener('change', render);
+    }
+
+    document.getElementById('benchBtn').addEventListener('click', () => {
+      const unit = 'ᠮᠣᠩᠭᠣᠯ\u202Fᠤᠨ ᠪᠢᠴᠢᠭ 传统蒙古文 2026 🎯 ';
+      const big = unit.repeat(3200);
+      const t0 = performance.now();
+      const shapedId = engine.itemize_and_shape_v2(big, 'NotoSansMongolian', 400, false, 20, 1.35, 'MNG', 0);
+      const pages = engine.paginate(shapedId, new Float32Array(0), 380, 560, 20, 1.35, 4, 10);
+      engine.free_shaped(shapedId);
+      const dt = performance.now() - t0;
+      metricsEl.textContent = `100K-char pagination (${big.length.toLocaleString()} chars): ${pages.length / 4} pages in ${dt.toFixed(2)} ms!`;
+    });
+
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.download = 'mongol-vertical-demo.png';
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+    });
+
+    render();
+  </script>
+</body>
+</html>
